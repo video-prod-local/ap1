@@ -11,4 +11,8 @@ export default class EngineController {
   static defaultWorkflow(_req: Request, res: Response) {
     return sendSuccess(res, ProjectService.getDefaultWorkflow());
   }
+
+  static autotune(_req: Request, res: Response) {
+    return sendSuccess(res, EngineService.autotune());
+  }
 }

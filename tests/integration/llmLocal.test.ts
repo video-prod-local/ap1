@@ -159,6 +159,12 @@ test('LLM local: runLocalLlm lê o contexto em arquivo e devolve texto; modelo f
     (error: any) => error?.code === 'LLM_UNAVAILABLE',
   );
   setEnv('LLM_MODEL', prevModel);
+
+  // "Melhorar prompt" usa o LLM local quando LLM_MODE=local (fake devolve texto)
+  const enhanced = await postJson<any>(srv.baseUrl, '/api/v1/llm/enhance', { kind: 'image', prompt: 'xícara de café', modelId: 'dreamshaper-8' });
+  assert.equal(enhanced.status, 200, JSON.stringify(enhanced.body));
+  assert.equal(enhanced.body.data.mode, 'local');
+  assert.equal(enhanced.body.data.enhanced, 'Resposta de texto fake.');
 });
 
 test('LLM local no projeto: roteiro e QA gerados pelo LLM (fake), com contexto do projeto em arquivo', opts, async () => {

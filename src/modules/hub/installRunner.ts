@@ -9,6 +9,7 @@ import type { InstallFileSpec, ModelSpec } from '../../catalog/schema.ts';
 import { ApiError } from '../../exceptions/ApiError.ts';
 import { hubBaseUrls, modelFilePath, modelsRoot } from '../../helpers/paths.ts';
 import JobRepository from '../jobs/jobRepository.ts';
+import ApiKeyStore from '../settings/apiKeyStore.ts';
 import type { JobRecord } from '../../types/job.ts';
 
 // ============================================================================
@@ -55,6 +56,22 @@ export function hubFileUrl(baseUrl: string, model: ModelSpec, fileOrPath: Instal
   return `${base}/${repo}/resolve/${revision}/${encodePathSegments(filePath)}?download=true`;
 }
 
+/**
+ * Cabeçalho de autenticação opcional para downloads no Hugging Face quando o
+ * usuário configurou um token em Configurações → Chaves de API (modelos gated).
+ * Só envia o token para hosts huggingface.co (nunca para espelhos/outros hosts).
+ */
+export function hubAuthHeaders(baseUrl: string): Record<string, string> {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    if (host !== 'huggingface.co' && !host.endsWith('.huggingface.co')) return {};
+    const key = ApiKeyStore.getKey('huggingface');
+    return key ? { Authorization: `Bearer ${key}` } : {};
+  } catch {
+    return {};
+  }
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -67,7 +84,12 @@ async function headSize(url: string, idleMs: number): Promise<number | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), idleMs);
   try {
-    const response = await fetch(url, { method: 'HEAD', redirect: 'follow', signal: controller.signal });
+    const response = await fetch(url, {
+      method: 'HEAD',
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: { 'User-Agent': 'EstudioLocal/0.1 (download de modelo; uso local)', ...hubAuthHeaders(url) },
+    });
     if (!response.ok) return null;
     const length = Number(response.headers.get('content-length') ?? '');
     return Number.isFinite(length) && length > 0 ? length : null;
@@ -391,7 +413,7 @@ async function fetchWithIdleTimeout(url: string, existing: number, timeoutMs: nu
     }
   }, 300);
   try {
-    const headers: Record<string, string> = { 'User-Agent': 'EstudioLocal/0.1 (download de modelo; uso local)' };
+    const headers: Record<string, string> = { 'User-Agent': 'EstudioLocal/0.1 (download de modelo; uso local)', ...hubAuthHeaders(url) };
     if (existing > 0) headers['Range'] = `bytes=${existing}-`;
     const response = await fetch(url, { headers, redirect: 'follow', signal: controller.signal });
     // Mantém o timer vivo até o corpo terminar? O abort só afeta a conexão inicial;

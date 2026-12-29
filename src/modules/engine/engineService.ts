@@ -1,3 +1,4 @@
+import os from 'node:os';
 import { env } from '../../config/env.ts';
 import { APP_VERSION, LOCAL_USER_ID } from '../../constants/localUser.ts';
 import { getFfmpegInfo } from '../../helpers/ffmpeg.ts';
@@ -13,7 +14,66 @@ import JobRepository from '../jobs/jobRepository.ts';
 // FFmpeg, fila e storage para a página Motor. Nunca expõe segredos.
 // ============================================================================
 
+const GB_BYTES = 1024 ** 3;
+
 export default class EngineService {
+  /** Auto-Tune (inspirado no Maestro): sugestões iniciais conforme GPU/RAM/CPU. */
+  static autotune() {
+    const vram = env.RUNTIME_GPU_VRAM_GB;
+    const ramTotalGb = Math.round((os.totalmem() / GB_BYTES) * 10) / 10;
+    const ramAvailGb = Math.round((os.freemem() / GB_BYTES) * 10) / 10;
+    const cpuCores = os.cpus()?.length ?? 1;
+
+    let quantization: 'auto' | '8' | '4' = 'auto';
+    let videoDurationSec = 4;
+    let note = '';
+    if (vram <= 0) {
+      quantization = '8';
+      videoDurationSec = 2;
+      note = 'VRAM desconhecida (RUNTIME_GPU_VRAM_GB=0): comece com 8 bits e vídeos de 2 s para testar.';
+    } else if (vram >= 7) {
+      quantization = 'auto';
+      videoDurationSec = 4;
+      note = `GPU com ${vram} GB: 16 bits na GPU inteira para imagem; vídeo AnimateDiff de 4 s (~2 trechos de 2 s).`;
+    } else if (vram >= 5) {
+      quantization = '8';
+      videoDurationSec = 4;
+      note = `GPU com ${vram} GB: use 8 bits (visualmente ≈ 16 bits) e RAM como apoio; vídeo de 4 s.`;
+    } else if (vram >= 3.5) {
+      quantization = '8';
+      videoDurationSec = 2;
+      note = `GPU com ${vram} GB: 8 bits + offload parcial; mantenha vídeos em 2 s.`;
+    } else {
+      quantization = '4';
+      videoDurationSec = 2;
+      note = `GPU com ${vram} GB: 4 bits (experimental) ou RAM; prefira vídeos de 2 s / resoluções menores.`;
+    }
+    if (ramTotalGb > 0 && ramTotalGb < 10) {
+      videoDurationSec = Math.min(videoDurationSec, 2);
+      note += ' RAM total < 10 GB: evite trechos longos de vídeo ou carregar vários modelos ao mesmo tempo.';
+    }
+    return {
+      hardware: {
+        vramBudgetGb: vram,
+        ramTotalGb,
+        ramAvailGb,
+        cpuCores,
+        platform: process.platform,
+        device: env.RUNTIME_DEVICE,
+        engineMode: env.ENGINE_MODE,
+      },
+      suggestions: {
+        quantization,
+        videoDurationSec,
+        videoResolution: '480p',
+        audioModel: 'piper-pt-br',
+        audioModelQuality: 'kokoro-pt-br',
+        contextTokens: env.RUNTIME_CONTEXT_TOKENS,
+      },
+      note,
+    };
+  }
+
   static status() {
     const ffmpeg = getFfmpegInfo();
     const catalog = CatalogService.status();
