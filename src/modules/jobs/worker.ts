@@ -3,6 +3,7 @@ import { env } from '../../config/env.ts';
 import { runGenerationJob } from '../engine/generationRunner.ts';
 import { runProjectJob } from '../projects/projectRunner.ts';
 import ProjectRepository from '../projects/projectRepository.ts';
+import { runModelInstallJob } from '../hub/installRunner.ts';
 import JobRepository from './jobRepository.ts';
 import { syncOrphanGeneration } from './jobService.ts';
 import type { JobRecord } from '../../types/job.ts';
@@ -23,7 +24,8 @@ function nowIso(): string {
 
 /** Recupera jobs que ficaram `running` de um processo anterior (worker caiu/fechou). */
 export function recoverOrphanedJobs(): number {
-  const changed = JobRepository.recoverOrphans(env.WORKER_ORPHAN_MS);
+  // App de processo único: no boot, todo job `running` é órfão do processo anterior.
+  const changed = JobRepository.recoverOrphans(env.WORKER_ORPHAN_MS, true);
   for (const job of changed) {
     syncOrphanGeneration(job);
     if (job.projectId && job.status === 'failed') {
@@ -46,6 +48,10 @@ async function processJob(job: JobRecord): Promise<void> {
   }
   if (job.type === 'workflow' || job.type === 'scene') {
     await runProjectJob(job);
+    return;
+  }
+  if (job.type === 'model_install') {
+    await runModelInstallJob(job);
     return;
   }
   const finishedAt = nowIso();

@@ -17,7 +17,7 @@ export interface GenerationRecord {
   mode: string;
   modelId: string;
   modelName: string;
-  provider: 'mock' | 'comfy';
+  provider: 'mock' | 'local';
   prompt: string;
   negativePrompt: string;
   params: Record<string, unknown>;

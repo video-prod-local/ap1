@@ -15,8 +15,20 @@ for (const model of models) {
       }
     }
   }
-  if (!model.routes.some((route) => route.provider === 'mock' || route.provider === 'comfy')) {
+  if (!model.routes.some((route) => route.provider === 'mock' || route.provider === 'local')) {
     issues.push({ file: model.id, message: 'modelo sem rota de provider' });
+  }
+  if (model.routes.some((route) => route.provider === 'local')) {
+    if (!model.install) issues.push({ file: model.id, message: 'rota local exige seção install (arquivos do modelo)' });
+    if (!model.runtime) issues.push({ file: model.id, message: 'rota local exige seção runtime (pipeline do runtime local)' });
+    if (model.licenseTier === 'non_commercial') {
+      // permitido, só não é erro; modelos non_commercial entram como preview/aviso
+    }
+  }
+  for (const param of model.params) {
+    if (param.type === 'enum' && (!param.options || param.options.length === 0)) {
+      issues.push({ file: model.id, message: `parâmetro enum "${param.name}" sem options` });
+    }
   }
 }
 

@@ -1,14 +1,15 @@
 import { env } from '../../config/env.ts';
-import { APP_VERSION } from '../../constants/localUser.ts';
-import { LOCAL_USER_ID } from '../../constants/localUser.ts';
+import { APP_VERSION, LOCAL_USER_ID } from '../../constants/localUser.ts';
 import { getFfmpegInfo } from '../../helpers/ffmpeg.ts';
-import { dataFilePath, storageRoot } from '../../helpers/paths.ts';
+import { dataFilePath, hubBaseUrls, modelsRoot, storageRoot } from '../../helpers/paths.ts';
+import { getModels } from '../../catalog/loader.ts';
+import { isModelInstalled } from '../../catalog/plan.ts';
 import CatalogService from '../catalog/catalogService.ts';
 import JobRepository from '../jobs/jobRepository.ts';
 
 // ============================================================================
-// EngineService — status do motor, catálogo, FFmpeg, fila e storage para a
-// página Motor. Nunca expõe segredos (ex.: LLM_API_KEY).
+// EngineService — status do motor, catálogo, runtime local, Hub de modelos,
+// FFmpeg, fila e storage para a página Motor. Nunca expõe segredos.
 // ============================================================================
 
 export default class EngineService {
@@ -20,23 +21,41 @@ export default class EngineService {
       (job) => job.status === 'queued' || job.status === 'running',
     ).length;
 
+    // Resumo do Hub sem acessar a internet (só checa arquivos no disco).
+    const installable = getModels().filter((model) => Boolean(model.install));
+    const installedModels = installable.filter((model) => isModelInstalled(model)).map((model) => model.id);
+
     return {
       version: APP_VERSION,
       environment: env.ENVIRONMENT,
       engine: {
         mode: env.ENGINE_MODE,
-        ok: isMock,
+        ok: isMock || installedModels.length > 0,
         isMock,
         note: isMock
           ? 'Modo simulado: os arquivos gerados são de teste e não devem ser entregues.'
-          : 'Motor ComfyUI será conectado na Fase 3. Enquanto isso, use ENGINE_MODE=mock.',
+          : installedModels.length === 0
+            ? 'Modo local: instale um modelo no Hub (aba abaixo) para gerar de verdade.'
+            : 'Modo local: a geração roda no seu computador pelo runtime próprio; internet só para baixar modelos.',
       },
-      comfy: {
-        url: env.COMFY_URL,
-        apiPrefix: env.COMFY_API_PREFIX,
-        ok: false,
-        phase: 'Fase 3',
-        note: 'A conexão com o ComfyUI (HTTP + WebSocket) ainda não foi implementada nesta versão.',
+      runtime: {
+        engineMode: env.ENGINE_MODE,
+        python: env.RUNTIME_PYTHON,
+        script: env.RUNTIME_SCRIPT,
+        libsDir: env.RUNTIME_LIBS_DIR,
+        device: env.RUNTIME_DEVICE,
+        timeoutSec: Math.round(env.RUNTIME_TIMEOUT_MS / 1000),
+        modelsDir: env.MODELS_DIR,
+        installedModels,
+      },
+      hub: {
+        baseUrl: hubBaseUrls()[0] ?? env.MODEL_HUB_BASE_URL,
+        mirrorUrl: env.MODEL_HUB_MIRROR_URL || null,
+        modelsDir: env.MODELS_DIR,
+        modelsRoot: modelsRoot(),
+        total: installable.length,
+        installed: installedModels.length,
+        note: 'O download acontece só quando você clica em Instalar, direto do repositório público. Depois de instalado, gerar não usa internet.',
       },
       catalog,
       ffmpeg: {
@@ -45,11 +64,7 @@ export default class EngineService {
         drawtext: ffmpeg.drawtext,
         path: ffmpeg.path,
       },
-      llm: {
-        mode: env.LLM_MODE,
-        baseUrl: env.LLM_BASE_URL,
-        model: env.LLM_MODEL,
-      },
+      llm: { mode: env.LLM_MODE, model: env.LLM_MODEL },
       qa: { mode: env.QA_MODE },
       storage: {
         dir: storageRoot(),

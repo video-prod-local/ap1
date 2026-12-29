@@ -56,7 +56,7 @@ export interface EngineOutput {
 }
 
 export interface EngineProvider {
-  readonly name: 'mock' | 'comfy';
+  readonly name: 'mock' | 'local';
   run(input: EngineRunInput, ctx: ProviderCtx): Promise<EngineOutput>;
 }
 

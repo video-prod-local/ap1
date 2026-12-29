@@ -4,13 +4,23 @@ import { ApiError } from '../../src/exceptions/ApiError.ts';
 import { getModelById, getModels } from '../../src/catalog/loader.ts';
 import { getModelAvailability, planGeneration, resolveSize } from '../../src/catalog/plan.ts';
 
-test('catálogo carrega os modelos mock de imagem e vídeo', () => {
+test('catálogo carrega os modelos mock e o modelo real (DreamShaper 8)', () => {
   const ids = getModels().map((model) => model.id).sort();
-  assert.deepEqual(ids, ['mock-image', 'mock-video']);
+  assert.deepEqual(ids, ['dreamshaper-8', 'mock-image', 'mock-video']);
   const video = getModelById('mock-video');
   assert.ok(video);
   assert.equal(video.kind, 'video');
   assert.equal(getModelAvailability(video).available, true);
+
+  // Modelo real: não tem rota mock → indisponível no modo simulado; tem install/runtime declarados.
+  const real = getModelById('dreamshaper-8');
+  assert.ok(real);
+  assert.equal(real.kind, 'image');
+  assert.equal(real.install?.repo, 'Lykon/dreamshaper-8');
+  assert.equal(real.runtime?.pipeline, 'sd15');
+  const availability = getModelAvailability(real, 'mock');
+  assert.equal(availability.available, false);
+  assert.equal(availability.unavailableReason, 'PROVIDER_MISMATCH');
 });
 
 test('plan mock-image t2i aplica defaults, gera seed e calcula tamanho/ETA', () => {

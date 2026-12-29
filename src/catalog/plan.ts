@@ -1,9 +1,8 @@
 import { randomInt } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import path from 'node:path';
 import { env } from '../config/env.ts';
 import { ApiError } from '../exceptions/ApiError.ts';
-import { catalogRoot } from '../helpers/paths.ts';
+import { modelFilePath } from '../helpers/paths.ts';
 import { getModelById } from './loader.ts';
 import type { ModeSpec, ModelSpec, ParamSpec, RouteSpec } from './schema.ts';
 import type { GenerationKind } from '../enums/generation.ts';
@@ -14,14 +13,7 @@ import type { GenerationKind } from '../enums/generation.ts';
 // (tamanho/duração/fps) e estima ETA. Fonte da verdade das regras do gerador.
 // ============================================================================
 
-export type UnavailableReason =
-  | 'DISABLED'
-  | 'PROVIDER_MISMATCH'
-  | 'VRAM_INSUFFICIENT'
-  | 'MISSING_WEIGHTS'
-  | 'MISSING_NODES'
-  | 'MISSING_WORKFLOW'
-  | 'COMFY_OFFLINE';
+export type UnavailableReason = 'DISABLED' | 'PROVIDER_MISMATCH' | 'VRAM_INSUFFICIENT' | 'MISSING_WEIGHTS';
 
 export interface ModelAvailability {
   available: boolean;
@@ -48,7 +40,7 @@ export interface ResolvedValues {
 
 export interface PlanResult {
   model: ModelSpec;
-  provider: 'mock' | 'comfy';
+  provider: 'mock' | 'local';
   route: RouteSpec;
   mode: ModeSpec;
   params: Record<string, unknown>;
@@ -80,7 +72,7 @@ const VIDEO_SHORT_SIDE: Record<string, number> = {
   '1080p': 1080,
 };
 
-export function activeProvider(): 'mock' | 'comfy' {
+export function activeProvider(): 'mock' | 'local' {
   return env.ENGINE_MODE;
 }
 
@@ -88,28 +80,33 @@ export function isPromptRequired(mode: ModeSpec): boolean {
   return mode.id.startsWith('t2') || mode.id === 'i2i';
 }
 
-/** Disponibilidade do modelo no provider ativo (checagens de ComfyUI entram na Fase 3). */
-export function getModelAvailability(model: ModelSpec, provider: 'mock' | 'comfy' = activeProvider()): ModelAvailability {
+/** Todos os arquivos de `install.files` existem em MODELS_DIR/<modelId>/ ? */
+export function isModelInstalled(model: ModelSpec): boolean {
+  if (!model.install || model.install.files.length === 0) return false;
+  try {
+    return model.install.files.every((file) => existsSync(modelFilePath(model.id, file.dest ?? file.path)));
+  } catch {
+    return false;
+  }
+}
+
+/** Disponibilidade do modelo no provider ativo (mock: rota mock; local: pesos instalados). */
+export function getModelAvailability(model: ModelSpec, provider: 'mock' | 'local' = activeProvider()): ModelAvailability {
   if (model.status === 'disabled') return { available: false, unavailableReason: 'DISABLED' };
   const routes = model.routes.filter((route) => route.provider === provider);
   if (routes.length === 0) return { available: false, unavailableReason: 'PROVIDER_MISMATCH' };
-  if (provider === 'comfy') {
-    for (const route of routes) {
-      for (const modeConfig of Object.values(route.modes)) {
-        const workflow = modeConfig.workflow;
-        if (!workflow) continue;
-        const file = path.join(catalogRoot(), 'workflows', `${workflow}.json`);
-        if (!existsSync(file)) return { available: false, unavailableReason: 'MISSING_WORKFLOW' };
-      }
-    }
+  if (provider === 'local' && !isModelInstalled(model)) {
+    return { available: false, unavailableReason: 'MISSING_WEIGHTS' };
   }
   return { available: true, unavailableReason: null };
 }
 
-function missingWorkflowForMode(route: RouteSpec, modeId: string): boolean {
-  const workflow = route.modes[modeId]?.workflow;
-  if (!workflow) return false;
-  return !existsSync(path.join(catalogRoot(), 'workflows', `${workflow}.json`));
+/** Tamanho total aproximado (bytes) dos arquivos declarados no `install` do modelo. */
+export function installSizeBytes(model: ModelSpec): number | null {
+  if (!model.install) return null;
+  const declared = model.install.files.map((file) => file.sizeBytes ?? 0);
+  if (declared.some((size) => size === 0)) return null;
+  return declared.reduce((sum, size) => sum + size, 0);
 }
 
 function clampNumber(value: number, min: number | undefined, max: number | undefined): { value: number; clamped: boolean } {
@@ -255,7 +252,6 @@ export function resolveSize(model: ModelSpec, params: Record<string, unknown>): 
     } else {
       const resKey = String(params['resolution'] ?? '480p');
       if (rw === rh) {
-        // Quadrado (1:1): usa o lado curto da qualidade (720p → 720×720).
         const side = VIDEO_SHORT_SIDE[resKey] ?? 480;
         resolved.width = roundEven(side);
         resolved.height = roundEven(side);
@@ -391,12 +387,10 @@ export function planGeneration(input: PlanInput): PlanResult {
   const provider = activeProvider();
   const availability = getModelAvailability(model, provider);
   if (!availability.available) {
-    throw new ApiError(
-      409,
-      'MODEL_UNAVAILABLE',
-      unavailableMessage(model, availability.unavailableReason),
-      { modelId: model.id, reason: availability.unavailableReason },
-    );
+    throw new ApiError(409, 'MODEL_UNAVAILABLE', unavailableMessage(model, availability.unavailableReason), {
+      modelId: model.id,
+      reason: availability.unavailableReason,
+    });
   }
 
   const providerRoutes = model.routes.filter((route) => route.provider === provider);
@@ -408,12 +402,6 @@ export function planGeneration(input: PlanInput): PlanResult {
     throw new ApiError(400, 'MODALITY_NOT_SUPPORTED', `O modelo "${model.name}" não oferece o modo "${mode.id}" no motor atual.`, {
       mode: mode.id,
       provider,
-    });
-  }
-  if (provider === 'comfy' && missingWorkflowForMode(route, mode.id)) {
-    throw new ApiError(409, 'MODEL_UNAVAILABLE', unavailableMessage(model, 'MISSING_WORKFLOW'), {
-      modelId: model.id,
-      reason: 'MISSING_WORKFLOW',
     });
   }
 
@@ -446,17 +434,14 @@ export function unavailableMessage(model: ModelSpec, reason: UnavailableReason |
     case 'DISABLED':
       return `O modelo "${model.name}" está desativado no catálogo.`;
     case 'PROVIDER_MISMATCH':
-      return `O modelo "${model.name}" não funciona no motor atual — requer outro motor (catálogo).`;
+      return `O modelo "${model.name}" não funciona no motor atual (${env.ENGINE_MODE === 'mock' ? 'simulado' : 'local'}).`;
     case 'VRAM_INSUFFICIENT':
       return `O modelo "${model.name}" precisa de ${model.minVramGb} GB de VRAM — sua GPU não tem memória suficiente.`;
-    case 'MISSING_WEIGHTS':
-      return `O modelo "${model.name}" está sem os pesos instalados no ComfyUI.`;
-    case 'MISSING_NODES':
-      return `O modelo "${model.name}" precisa de node packs que não estão instalados no ComfyUI.`;
-    case 'MISSING_WORKFLOW':
-      return `O modelo "${model.name}" está sem o template de workflow no catálogo.`;
-    case 'COMFY_OFFLINE':
-      return `O ComfyUI não está respondendo — abra o ComfyUI e tente novamente para usar "${model.name}".`;
+    case 'MISSING_WEIGHTS': {
+      const size = installSizeBytes(model);
+      const sizeLabel = size ? ` (~${(size / (1024 * 1024 * 1024)).toFixed(1)} GB)` : '';
+      return `O modelo "${model.name}" ainda não foi instalado. Abra Motor → Hub de modelos e baixe os arquivos${sizeLabel}.`;
+    }
     default:
       return `O modelo "${model.name}" não está disponível agora.`;
   }

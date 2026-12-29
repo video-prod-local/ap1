@@ -51,6 +51,14 @@ export default class JobRepository {
     );
   }
 
+  static getActiveByLockKey(lockKey: string): JobRecord | null {
+    return (
+      db
+        .all<JobRecord>(COLLECTION)
+        .filter((doc) => doc.lockKey === lockKey && (doc.status === 'queued' || doc.status === 'running'))[0] ?? null
+    );
+  }
+
   static getActiveByGeneration(userId: string, generationId: string): JobRecord | null {
     return (
       db
@@ -149,13 +157,18 @@ export default class JobRepository {
     JobRepository.update(jobId, { heartbeatAt: nowIso() });
   }
 
-  /** Recupera jobs `running` com heartbeat velho (worker caiu/fechou). */
-  static recoverOrphans(orphanMs: number): JobRecord[] {
+  /**
+   * Recupera jobs `running` de um worker que caiu/fechou. Com `includeAll` (usado
+   * no boot, quando só existe um processo), qualquer job `running` é órfão —
+   * o processo anterior morreu e não há outro worker para terminá-lo.
+   */
+  static recoverOrphans(orphanMs: number, includeAll = false): JobRecord[] {
     const threshold = Date.now() - orphanMs;
     const orphans = db
       .all<JobRecord>(COLLECTION)
       .filter((doc) => {
         if (doc.status !== 'running') return false;
+        if (includeAll) return true;
         const hb = doc.heartbeatAt ? Date.parse(doc.heartbeatAt) : 0;
         return Number.isFinite(hb) ? hb < threshold : true;
       });

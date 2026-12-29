@@ -27,16 +27,25 @@ const envSchema = z.object({
   DATA_FILE: z.string().default('storage/db.json'),
   STORAGE_DIR: z.string().default('storage'),
 
-  // Catálogo de modelos como dados
+  // Catálogo de modelos como dados + pesos baixados pelo nosso Hub
   CATALOG_DIR: z.string().default('catalog'),
+  MODELS_DIR: z.string().default('models'),
 
-  // Motor
-  ENGINE_MODE: z.enum(['mock', 'comfy']).default('mock'),
-  COMFY_URL: z.string().default('http://127.0.0.1:8188'),
-  COMFY_API_PREFIX: z.string().default('/api'),
-  COMFY_WS_ENABLED: boolEnv(true),
-  COMFY_HEALTH_TTL_MS: z.coerce.number().int().positive().default(60000),
-  COMFY_TIMEOUT_MS: z.coerce.number().int().positive().default(1800000),
+  // Hub de modelos — ÚNICO ponto que acessa a internet, e só quando o usuário manda instalar.
+  MODEL_HUB_BASE_URL: z.string().default('https://huggingface.co'),
+  MODEL_HUB_MIRROR_URL: z.string().default(''), // opcional: fallback se a base falhar
+  MODEL_HUB_CONNECT_TIMEOUT_MS: z.coerce.number().int().positive().default(20000),
+  MODEL_HUB_IDLE_TIMEOUT_MS: z.coerce.number().int().positive().default(60000),
+
+  // Motor: mock (sem GPU, assets "Simulado") | local (runtime próprio na GPU/CPU)
+  ENGINE_MODE: z.enum(['mock', 'local']).default('mock'),
+
+  // Runtime local (processo Python filho controlado pela API; sem ComfyUI, sem serviços externos)
+  RUNTIME_PYTHON: z.string().default('python'),
+  RUNTIME_SCRIPT: z.string().default('runtime/estudio_runtime.py'),
+  RUNTIME_LIBS_DIR: z.string().default('runtime/pylibs'),
+  RUNTIME_DEVICE: z.enum(['auto', 'dml', 'cpu']).default('auto'),
+  RUNTIME_TIMEOUT_MS: z.coerce.number().int().positive().default(1800000),
 
   // Gerador Guiado / uploads / fila
   MOCK_STEP_MS: z.coerce.number().int().min(0).max(60000).default(600),
@@ -54,13 +63,10 @@ const envSchema = z.object({
   WORKER_ORPHAN_MS: z.coerce.number().int().min(100).default(120000),
   MAX_CONCURRENT_JOBS: z.coerce.number().int().min(1).max(4).default(1),
 
-  // LLM / QA (Fase 3)
-  LLM_MODE: z.enum(['mock', 'openai_compat']).default('mock'),
-  LLM_BASE_URL: z.string().default('http://127.0.0.1:1234/v1'),
-  LLM_API_KEY: z.string().default(''),
+  // LLM / QA (roteiro e avaliação — também rodam no nosso runtime na Fase 3B)
+  LLM_MODE: z.enum(['mock', 'local']).default('mock'),
   LLM_MODEL: z.string().default('local-model'),
-  LLM_TIMEOUT_MS: z.coerce.number().int().positive().default(120000),
-  QA_MODE: z.enum(['mock', 'llm']).default('mock'),
+  QA_MODE: z.enum(['mock', 'local']).default('mock'),
 });
 
 export type Env = z.infer<typeof envSchema>;

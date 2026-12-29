@@ -151,7 +151,7 @@ test('engine/status e jobs: fila, detalhe e cancelamento sincronizado com o take
   assert.equal(status.status, 200);
   assert.equal(status.body.data?.engine.mode, 'mock');
   assert.equal(status.body.data?.engine.isMock, true);
-  assert.equal(status.body.data?.catalog.total, 2);
+  assert.equal(status.body.data?.catalog.total, 3);
   assert.equal(status.body.data?.catalog.available, 2);
   assert.deepEqual(status.body.data?.catalog.issues, []);
   assert.equal(status.body.data?.queue.maxConcurrent, 1);

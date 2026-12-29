@@ -1,8 +1,12 @@
 import { z } from 'zod';
 
 // ============================================================================
-// Catálogo como dados (inspirado na Opsis, Apache-2.0 — reimplementado em TS).
-// Um YAML por modelo + workflow JSON + .map.yaml (Fase 3). Validação estrita.
+// Catálogo como dados — nosso próprio formato (sem ComfyUI):
+//   • models/<id>.yaml: identidade, licença, params, modos, rotas por provider,
+//     `install` (arquivos a baixar de um repositório público pelo nosso Hub)
+//     e `runtime` (pipeline que o nosso runtime local executa).
+//   • provider 'mock' = assets simulados; provider 'local' = runtime próprio
+//     (Python filho: torch/diffusers com DirectML ou CPU).
 // ============================================================================
 
 export const paramTypeSchema = z.enum(['enum', 'int', 'float', 'bool', 'seed', 'text']);
@@ -11,7 +15,7 @@ export const paramGroupSchema = z.enum(['basic', 'advanced']);
 export const modelKindSchema = z.enum(['video', 'image']);
 export const modelStatusSchema = z.enum(['active', 'preview', 'disabled']);
 export const licenseTierSchema = z.enum(['open_permissive', 'open_restricted', 'non_commercial']);
-export const providerNameSchema = z.enum(['mock', 'comfy']);
+export const providerNameSchema = z.enum(['mock', 'local']);
 
 export const paramSpecSchema = z.strictObject({
   name: z.string().min(1),
@@ -27,7 +31,8 @@ export const paramSpecSchema = z.strictObject({
   ui: paramUiSchema.optional(),
   group: paramGroupSchema.optional(),
   visibleIf: z.string().optional(),
-  comfyChoices: z.string().optional(),
+  /** Nome do campo equivalente no runtime local (quando difere do nome no formulário). */
+  runtimeKey: z.string().optional(),
   description: z.string().optional(),
 });
 
@@ -47,9 +52,34 @@ export const modeSpecSchema = z.strictObject({
 
 export const routeSpecSchema = z.strictObject({
   provider: providerNameSchema,
-  modes: z.record(z.string(), z.strictObject({ workflow: z.string().optional() })),
+  /** Por modo: `task` é a tarefa executada pelo runtime (ex.: txt2img, img2img). */
+  modes: z.record(z.string(), z.strictObject({ task: z.string().optional() })),
   eta: z.union([z.number().nonnegative(), z.string().min(1)]),
   timeoutSec: z.number().int().positive().optional(),
+});
+
+/** Pipeline que o NOSSO runtime local executa (Python filho). */
+export const runtimeSpecSchema = z.strictObject({
+  pipeline: z.enum(['sd15', 'sd15-lcm', 'sdxl', 'sd-turbo', 'animatediff']).default('sd15'),
+  precision: z.enum(['fp16', 'fp32']).default('fp16'),
+});
+
+/** Arquivos que o Hub de Modelos baixa de um repositório público (ex.: Hugging Face). */
+export const installFileSchema = z.strictObject({
+  /** Caminho dentro do repositório (também vira o destino padrão dentro de models/<modelId>/). */
+  path: z.string().min(1),
+  /** Destino relativo dentro de models/<modelId>/ (opcional; padrão = path). */
+  dest: z.string().min(1).optional(),
+  sizeBytes: z.number().int().positive().optional(),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/i, 'sha256 inválido').optional(),
+});
+
+export const installSpecSchema = z.strictObject({
+  source: z.literal('huggingface').default('huggingface'),
+  repo: z.string().min(1),
+  revision: z.string().min(1).default('main'),
+  files: z.array(installFileSchema).min(1),
+  notes: z.string().optional(),
 });
 
 export const modelSpecSchema = z.strictObject({
@@ -71,40 +101,15 @@ export const modelSpecSchema = z.strictObject({
   params: z.array(paramSpecSchema).default([]),
   modes: z.array(modeSpecSchema).min(1),
   routes: z.array(routeSpecSchema).min(1),
+  install: installSpecSchema.optional(),
+  runtime: runtimeSpecSchema.optional(),
 });
 
 export type ParamSpec = z.infer<typeof paramSpecSchema>;
 export type MediaSlotSpec = z.infer<typeof mediaSlotSchema>;
 export type ModeSpec = z.infer<typeof modeSpecSchema>;
 export type RouteSpec = z.infer<typeof routeSpecSchema>;
+export type RuntimeSpec = z.infer<typeof runtimeSpecSchema>;
+export type InstallSpec = z.infer<typeof installSpecSchema>;
+export type InstallFileSpec = z.infer<typeof installFileSchema>;
 export type ModelSpec = z.infer<typeof modelSpecSchema>;
-
-// --- Workflow map (usado pelo provider ComfyUI na Fase 3) -------------------
-
-export const workflowMapSchema = z.strictObject({
-  description: z.string().optional(),
-  pack: z.string().optional(),
-  inputs: z.record(
-    z.string(),
-    z.array(
-      z.strictObject({
-        node: z.string().min(1),
-        input: z.string().min(1),
-        mode: z.enum(['set', 'append']).optional(),
-      }),
-    ),
-  ),
-  optional: z
-    .record(
-      z.string(),
-      z.strictObject({
-        node: z.string().min(1),
-        unlink: z.array(z.strictObject({ node: z.string().min(1), input: z.string().min(1) })).optional(),
-        bypass: z.array(z.string().min(1)).optional(),
-      }),
-    )
-    .optional(),
-  outputs: z.array(z.strictObject({ node: z.string().min(1), kind: z.enum(['image', 'video']) })).min(1),
-});
-
-export type WorkflowMap = z.infer<typeof workflowMapSchema>;

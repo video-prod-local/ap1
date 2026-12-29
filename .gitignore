@@ -2,5 +2,9 @@ node_modules/
 dist/
 .env
 storage/
+models/
+runtime/pylibs/
+runtime/__pycache__/
+*.pyc
 *.log
 tsconfig.tsbuildinfo

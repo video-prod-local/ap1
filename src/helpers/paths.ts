@@ -11,6 +11,35 @@ export function catalogRoot(): string {
   return path.resolve(API_ROOT, env.CATALOG_DIR);
 }
 
+/** Pasta raiz dos pesos baixados pelo Hub de Modelos (models/<modelId>/...). */
+export function modelsRoot(): string {
+  return path.resolve(API_ROOT, env.MODELS_DIR);
+}
+
+/** Caminho confinado de um arquivo de modelo (bloqueia traversal). */
+export function modelFilePath(modelId: string, relativeFile: string): string {
+  const root = path.join(modelsRoot(), modelId);
+  const full = path.resolve(root, relativeFile);
+  const normalizedRoot = root.endsWith(path.sep) ? root : root + path.sep;
+  if (full !== root && !full.startsWith(normalizedRoot)) {
+    throw new Error('Caminho de arquivo de modelo inválido');
+  }
+  return full;
+}
+
+export function runtimeScriptAbsolute(): string {
+  return path.resolve(API_ROOT, env.RUNTIME_SCRIPT);
+}
+
+export function runtimeLibsAbsolute(): string {
+  return path.resolve(API_ROOT, env.RUNTIME_LIBS_DIR);
+}
+
+export function hubBaseUrls(): string[] {
+  const urls = [env.MODEL_HUB_BASE_URL.trim(), env.MODEL_HUB_MIRROR_URL.trim()].filter(Boolean);
+  return [...new Set(urls)];
+}
+
 export function dataFilePath(): string {
   if (env.DATA_FILE === ':memory:') return ':memory:';
   return path.resolve(API_ROOT, env.DATA_FILE);
