@@ -1,0 +1,76 @@
+# Vídeo simulado — MP4 real via ffmpeg, com marca d'água "SIMULADO".
+id: mock-video
+name: Vídeo simulado
+kind: video
+status: active
+licenseTier: open_permissive
+minVramGb: 0
+tags: [simulado, rapido, recomendado]
+description: >
+  Gera um clipe MP4 de teste com a duração e a resolução escolhidas usando o
+  ffmpeg. Sem GPU: serve para validar o fluxo completo antes do motor real.
+prompt:
+  maxChars: 2000
+  supportsNegative: false
+defaultMode: t2v
+
+params:
+  - name: aspectRatio
+    label: Proporção
+    type: enum
+    options: ["16:9", "9:16", "1:1", "4:3", "3:4"]
+    default: "16:9"
+    ui: aspect
+  - name: resolution
+    label: Qualidade
+    type: enum
+    options: ["480p", "720p"]
+    labels:
+      "480p": Rascunho (480p)
+      "720p": Padrão (720p)
+    default: "480p"
+    ui: segmented
+  - name: durationSec
+    label: Duração
+    type: int
+    min: 2
+    max: 10
+    default: 5
+    unit: s
+    ui: slider
+  - name: steps
+    label: Passos
+    type: int
+    min: 4
+    max: 20
+    default: 8
+    ui: slider
+    group: advanced
+  - name: seed
+    label: Seed
+    type: seed
+    group: advanced
+    description: Vazio = aleatória
+
+modes:
+  - id: t2v
+    label: Texto para vídeo
+    media: []
+  - id: i2v
+    label: Imagem para vídeo
+    media:
+      - { role: start_image, kinds: [image], label: Imagem inicial, required: true, max: 1 }
+  - id: flf2v
+    label: Primeira e última imagem
+    media:
+      - { role: start_image, kinds: [image], label: Primeira imagem, required: true, max: 1 }
+      - { role: end_image, kinds: [image], label: Última imagem, required: true, max: 1 }
+
+routes:
+  - provider: mock
+    modes:
+      t2v: {}
+      i2v: {}
+      flf2v: {}
+    eta: 6
+    timeoutSec: 120

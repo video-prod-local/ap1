@@ -1,0 +1,54 @@
+# Imagem simulada — funciona sem GPU. Todo asset sai marcado "Simulado".
+id: mock-image
+name: Imagem simulada
+kind: image
+status: active
+licenseTier: open_permissive
+minVramGb: 0
+tags: [simulado, rapido, recomendado]
+description: >
+  Gera uma imagem de teste (SVG) na hora, sem GPU. Serve para validar o fluxo,
+  as referências e o visual do Estúdio antes de instalar um modelo real.
+prompt:
+  maxChars: 2000
+  supportsNegative: false
+defaultMode: t2i
+
+params:
+  - name: aspectRatio
+    label: Proporção
+    type: enum
+    options: ["16:9", "9:16", "1:1", "4:3", "3:4"]
+    default: "16:9"
+    ui: aspect
+  - name: resolution
+    label: Qualidade
+    type: enum
+    options: ["768", "1024"]
+    labels:
+      "768": Rascunho (768)
+      "1024": Padrão (1024)
+    default: "1024"
+    ui: segmented
+  - name: seed
+    label: Seed
+    type: seed
+    group: advanced
+    description: Vazio = aleatória
+
+modes:
+  - id: t2i
+    label: Texto para imagem
+    media: []
+  - id: i2i
+    label: Imagem para imagem
+    media:
+      - { role: start_image, kinds: [image], label: Imagem inicial, required: true, max: 1 }
+
+routes:
+  - provider: mock
+    modes:
+      t2i: {}
+      i2i: {}
+    eta: 2
+    timeoutSec: 60

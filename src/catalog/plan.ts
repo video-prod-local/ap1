@@ -1,0 +1,463 @@
+import { randomInt } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { env } from '../config/env.ts';
+import { ApiError } from '../exceptions/ApiError.ts';
+import { catalogRoot } from '../helpers/paths.ts';
+import { getModelById } from './loader.ts';
+import type { ModeSpec, ModelSpec, ParamSpec, RouteSpec } from './schema.ts';
+import type { GenerationKind } from '../enums/generation.ts';
+
+// ============================================================================
+// plan.ts — normaliza parâmetros contra o schema do modelo, deriva o modo a
+// partir das mídias, escolhe a rota do provider ativo, aplica transforms
+// (tamanho/duração/fps) e estima ETA. Fonte da verdade das regras do gerador.
+// ============================================================================
+
+export type UnavailableReason =
+  | 'DISABLED'
+  | 'PROVIDER_MISMATCH'
+  | 'VRAM_INSUFFICIENT'
+  | 'MISSING_WEIGHTS'
+  | 'MISSING_NODES'
+  | 'MISSING_WORKFLOW'
+  | 'COMFY_OFFLINE';
+
+export interface ModelAvailability {
+  available: boolean;
+  unavailableReason: UnavailableReason | null;
+}
+
+export interface PlanInput {
+  kind: GenerationKind;
+  modelId: string;
+  mode?: string | undefined;
+  params?: Record<string, unknown> | undefined;
+  media: Array<{ role: string }>;
+  prompt?: string | undefined;
+  negativePrompt?: string | undefined;
+}
+
+export interface ResolvedValues {
+  width?: number;
+  height?: number;
+  fps?: number;
+  frames?: number;
+  durationSec?: number;
+}
+
+export interface PlanResult {
+  model: ModelSpec;
+  provider: 'mock' | 'comfy';
+  route: RouteSpec;
+  mode: ModeSpec;
+  params: Record<string, unknown>;
+  resolved: ResolvedValues;
+  etaSec: number | null;
+  timeoutSec: number;
+  warnings: string[];
+  missingMedia: string[];
+  ready: boolean;
+}
+
+const SEED_MAX = 4_294_967_295;
+const ASPECT_RATIOS: Record<string, [number, number]> = {
+  '16:9': [16, 9],
+  '9:16': [9, 16],
+  '1:1': [1, 1],
+  '4:3': [4, 3],
+  '3:4': [3, 4],
+  '21:9': [21, 9],
+};
+const VIDEO_LONG_SIDE: Record<string, number> = {
+  '480p': 854,
+  '720p': 1280,
+  '1080p': 1920,
+};
+const VIDEO_SHORT_SIDE: Record<string, number> = {
+  '480p': 480,
+  '720p': 720,
+  '1080p': 1080,
+};
+
+export function activeProvider(): 'mock' | 'comfy' {
+  return env.ENGINE_MODE;
+}
+
+export function isPromptRequired(mode: ModeSpec): boolean {
+  return mode.id.startsWith('t2') || mode.id === 'i2i';
+}
+
+/** Disponibilidade do modelo no provider ativo (checagens de ComfyUI entram na Fase 3). */
+export function getModelAvailability(model: ModelSpec, provider: 'mock' | 'comfy' = activeProvider()): ModelAvailability {
+  if (model.status === 'disabled') return { available: false, unavailableReason: 'DISABLED' };
+  const routes = model.routes.filter((route) => route.provider === provider);
+  if (routes.length === 0) return { available: false, unavailableReason: 'PROVIDER_MISMATCH' };
+  if (provider === 'comfy') {
+    for (const route of routes) {
+      for (const modeConfig of Object.values(route.modes)) {
+        const workflow = modeConfig.workflow;
+        if (!workflow) continue;
+        const file = path.join(catalogRoot(), 'workflows', `${workflow}.json`);
+        if (!existsSync(file)) return { available: false, unavailableReason: 'MISSING_WORKFLOW' };
+      }
+    }
+  }
+  return { available: true, unavailableReason: null };
+}
+
+function missingWorkflowForMode(route: RouteSpec, modeId: string): boolean {
+  const workflow = route.modes[modeId]?.workflow;
+  if (!workflow) return false;
+  return !existsSync(path.join(catalogRoot(), 'workflows', `${workflow}.json`));
+}
+
+function clampNumber(value: number, min: number | undefined, max: number | undefined): { value: number; clamped: boolean } {
+  let next = value;
+  let clamped = false;
+  if (min !== undefined && next < min) {
+    next = min;
+    clamped = true;
+  }
+  if (max !== undefined && next > max) {
+    next = max;
+    clamped = true;
+  }
+  return { value: next, clamped };
+}
+
+function describeParam(param: ParamSpec): string {
+  return param.label || param.name;
+}
+
+export function normalizeParams(
+  model: ModelSpec,
+  input: Record<string, unknown>,
+  warnings: string[],
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+
+  for (const param of model.params) {
+    const raw = input[param.name];
+    const isBlank = raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '');
+    const hasValue = param.type === 'text' ? raw !== undefined && raw !== null : !isBlank;
+    const label = describeParam(param);
+
+    switch (param.type) {
+      case 'seed': {
+        if (!hasValue) {
+          out[param.name] = randomInt(0, SEED_MAX);
+          break;
+        }
+        const parsed = Number(raw);
+        const numeric = Number.isFinite(parsed) ? Math.trunc(parsed) : randomInt(0, SEED_MAX);
+        if (Number.isFinite(parsed)) {
+          const clamped = clampNumber(numeric, 0, SEED_MAX);
+          if (clamped.clamped) warnings.push(`${label} ajustada para ${clamped.value} (faixa 0–${SEED_MAX}).`);
+          out[param.name] = clamped.value;
+        } else {
+          warnings.push(`${label} inválida — foi gerada uma seed aleatória.`);
+          out[param.name] = numeric;
+        }
+        break;
+      }
+      case 'enum': {
+        const options = (param.options ?? []).map(String);
+        const fallback = param.default !== undefined ? String(param.default) : options[0] ?? '';
+        if (!hasValue) {
+          out[param.name] = fallback;
+          break;
+        }
+        const value = String(raw);
+        if (options.includes(value)) {
+          out[param.name] = value;
+        } else {
+          out[param.name] = fallback;
+          warnings.push(`${label} ajustada para "${fallback}" — opções: ${options.join(', ')}.`);
+        }
+        break;
+      }
+      case 'int': {
+        const fallback = param.default !== undefined ? Number(param.default) : (param.min ?? 0);
+        const parsed = hasValue ? Number(raw) : fallback;
+        let value = Number.isFinite(parsed) ? Math.round(parsed) : fallback;
+        if (!hasValue && param.default === undefined && param.min === undefined) value = 0;
+        if (hasValue && !Number.isFinite(parsed)) {
+          warnings.push(`${label} inválida — ajustada para ${fallback}.`);
+          value = fallback;
+        }
+        const clamped = clampNumber(value, param.min, param.max);
+        if (clamped.clamped) {
+          warnings.push(`${label} ajustada para ${clamped.value}${param.unit ? ` ${param.unit}` : ''}.`);
+        }
+        out[param.name] = clamped.value;
+        break;
+      }
+      case 'float': {
+        const fallback = param.default !== undefined ? Number(param.default) : (param.min ?? 0);
+        const parsed = hasValue ? Number(raw) : fallback;
+        let value = Number.isFinite(parsed) ? parsed : fallback;
+        const clamped = clampNumber(value, param.min, param.max);
+        value = clamped.value;
+        if (clamped.clamped) {
+          warnings.push(`${label} ajustado para ${Number(value.toFixed(4))}.`);
+        }
+        out[param.name] = value;
+        break;
+      }
+      case 'bool': {
+        if (!hasValue) {
+          out[param.name] = Boolean(param.default ?? false);
+          break;
+        }
+        if (typeof raw === 'boolean') out[param.name] = raw;
+        else {
+          const normalized = String(raw).trim().toLowerCase();
+          out[param.name] = ['true', '1', 'yes', 'on'].includes(normalized);
+        }
+        break;
+      }
+      case 'text': {
+        if (!hasValue) {
+          out[param.name] = param.default !== undefined ? String(param.default) : '';
+        } else {
+          out[param.name] = String(raw);
+        }
+        break;
+      }
+    }
+  }
+
+  return out;
+}
+
+function roundEven(value: number): number {
+  return Math.max(2, Math.round(value / 2) * 2);
+}
+
+/** Deriva width/height/fps/frames/durationSec a partir dos parâmetros normalizados. */
+export function resolveSize(model: ModelSpec, params: Record<string, unknown>): ResolvedValues {
+  const resolved: ResolvedValues = {};
+  const aspectRaw = params['aspectRatio'];
+  if (typeof aspectRaw === 'string' && ASPECT_RATIOS[aspectRaw]) {
+    const ratio = ASPECT_RATIOS[aspectRaw] as [number, number];
+    const [rw, rh] = ratio;
+    if (model.kind === 'image') {
+      const digits = String(params['resolution'] ?? '').match(/\d+/);
+      const longSide = digits ? Number(digits[0]) : 1024;
+      if (rw >= rh) {
+        resolved.width = roundEven(longSide);
+        resolved.height = roundEven((longSide * rh) / rw);
+      } else {
+        resolved.height = roundEven(longSide);
+        resolved.width = roundEven((longSide * rw) / rh);
+      }
+    } else {
+      const resKey = String(params['resolution'] ?? '480p');
+      if (rw === rh) {
+        // Quadrado (1:1): usa o lado curto da qualidade (720p → 720×720).
+        const side = VIDEO_SHORT_SIDE[resKey] ?? 480;
+        resolved.width = roundEven(side);
+        resolved.height = roundEven(side);
+      } else if (rw > rh) {
+        const longSide = VIDEO_LONG_SIDE[resKey] ?? 854;
+        resolved.width = roundEven(longSide);
+        resolved.height = roundEven((longSide * rh) / rw);
+      } else {
+        const longSide = VIDEO_LONG_SIDE[resKey] ?? 854;
+        resolved.height = roundEven(longSide);
+        resolved.width = roundEven((longSide * rw) / rh);
+      }
+    }
+  }
+
+  if (model.kind === 'video') {
+    const fpsRaw = params['fps'];
+    const fps = typeof fpsRaw === 'number' && fpsRaw > 0 ? fpsRaw : 24;
+    resolved.fps = fps;
+    if (typeof params['durationSec'] === 'number') {
+      resolved.durationSec = params['durationSec'];
+      resolved.frames = Math.max(1, Math.round(params['durationSec'] * fps));
+    }
+  }
+  return resolved;
+}
+
+function evaluateEta(eta: number | string, vars: Record<string, unknown>): number | null {
+  if (typeof eta === 'number') return Math.max(0, Math.round(eta));
+  const expr = eta.trim();
+  // Avaliador mínimo e restrito (sem acesso a escopo): só aritmética e vars do modelo.
+  if (!/^[0-9a-zA-Z_+\-*/().,\s?:<>=!%&|]+$/.test(expr)) return null;
+  if (/\b(?:constructor|prototype|this|window|global|process|require|import|eval|Function)\b/.test(expr)) return null;
+  try {
+    const keys = Object.keys(vars);
+    const values = keys.map((key) => vars[key]);
+    const fn = new Function(...keys, '"use strict"; return (' + expr + ');') as (...args: unknown[]) => unknown;
+    const result = fn(...values);
+    if (typeof result === 'number' && Number.isFinite(result)) return Math.max(0, Math.round(result));
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveMode(
+  model: ModelSpec,
+  requestedMode: string | undefined,
+  roles: string[],
+): { mode: ModeSpec; missingMedia: string[] } {
+  const uniqueRoles = [...new Set(roles)];
+  const roleSet = new Set(uniqueRoles);
+
+  const describeMissing = (mode: ModeSpec): string[] =>
+    mode.media.filter((slot) => slot.required && !roleSet.has(slot.role)).map((slot) => slot.role);
+
+  if (requestedMode) {
+    const mode = model.modes.find((item) => item.id === requestedMode);
+    if (!mode) {
+      throw ApiError.badRequest(
+        `O modelo "${model.name}" não oferece o modo "${requestedMode}".`,
+        'MODALITY_NOT_SUPPORTED',
+        { availableModes: model.modes.map((item) => item.id) },
+      );
+    }
+    const allowed = new Set(mode.media.map((slot) => slot.role));
+    const extra = uniqueRoles.filter((role) => !allowed.has(role));
+    if (extra.length > 0) {
+      throw ApiError.badRequest(`Mídia não aceita neste modo: ${extra.join(', ')}.`, 'UNSUPPORTED_MEDIA', {
+        extraRoles: extra,
+        allowedRoles: [...allowed],
+      });
+    }
+    return { mode, missingMedia: describeMissing(mode) };
+  }
+
+  const exact = model.modes.filter((mode) => {
+    const allowed = new Set(mode.media.map((slot) => slot.role));
+    const required = mode.media.filter((slot) => slot.required).map((slot) => slot.role);
+    return uniqueRoles.every((role) => allowed.has(role)) && required.every((role) => roleSet.has(role));
+  });
+
+  if (exact.length > 0) {
+    const defaultMode = model.defaultMode;
+    const sorted = [...exact].sort((a, b) => {
+      if (defaultMode && a.id === defaultMode && b.id !== defaultMode) return -1;
+      if (defaultMode && b.id === defaultMode && a.id !== defaultMode) return 1;
+      return uniqueRoles.length === 0 ? a.media.length - b.media.length : b.media.length - a.media.length;
+    });
+    const chosen = sorted[0] as ModeSpec;
+    return { mode: chosen, missingMedia: [] };
+  }
+
+  if (uniqueRoles.length === 0) {
+    const fallback = model.modes.find((mode) => mode.id === model.defaultMode) ?? (model.modes[0] as ModeSpec);
+    return { mode: fallback, missingMedia: describeMissing(fallback) };
+  }
+
+  // Mídias vieram, mas incompletas/erradas: procura o modo que aceita todas as mídias dadas.
+  const partial = model.modes
+    .filter((mode) => {
+      const allowed = new Set(mode.media.map((slot) => slot.role));
+      return uniqueRoles.every((role) => allowed.has(role));
+    })
+    .sort((a, b) => b.media.length - a.media.length);
+
+  const closest = partial[0];
+  if (closest) {
+    const missing = describeMissing(closest);
+    if (missing.length > 0) return { mode: closest, missingMedia: missing };
+  }
+
+  throw ApiError.badRequest('As imagens enviadas não são aceitas por este modelo.', 'UNSUPPORTED_MEDIA', {
+    roles: uniqueRoles,
+    modes: model.modes.map((mode) => ({ id: mode.id, media: mode.media.map((slot) => slot.role) })),
+  });
+}
+
+/** Resolve o plano completo de um take (usado no POST /catalog/plan e no create). */
+export function planGeneration(input: PlanInput): PlanResult {
+  const model = getModelById(input.modelId);
+  if (!model) {
+    throw ApiError.notFound(`Modelo "${input.modelId}" não encontrado no catálogo.`, 'MODEL_NOT_FOUND');
+  }
+  if (model.kind !== input.kind) {
+    throw ApiError.badRequest(
+      `O modelo "${model.name}" gera ${model.kind === 'video' ? 'vídeo' : 'imagem'}, não ${input.kind === 'video' ? 'vídeo' : 'imagem'}.`,
+      'MODALITY_NOT_SUPPORTED',
+      { modelKind: model.kind, requestedKind: input.kind },
+    );
+  }
+
+  const provider = activeProvider();
+  const availability = getModelAvailability(model, provider);
+  if (!availability.available) {
+    throw new ApiError(
+      409,
+      'MODEL_UNAVAILABLE',
+      unavailableMessage(model, availability.unavailableReason),
+      { modelId: model.id, reason: availability.unavailableReason },
+    );
+  }
+
+  const providerRoutes = model.routes.filter((route) => route.provider === provider);
+  const roles = input.media.map((item) => item.role);
+  const { mode, missingMedia } = resolveMode(model, input.mode, roles);
+
+  const route = providerRoutes.find((item) => Object.prototype.hasOwnProperty.call(item.modes, mode.id));
+  if (!route) {
+    throw new ApiError(400, 'MODALITY_NOT_SUPPORTED', `O modelo "${model.name}" não oferece o modo "${mode.id}" no motor atual.`, {
+      mode: mode.id,
+      provider,
+    });
+  }
+  if (provider === 'comfy' && missingWorkflowForMode(route, mode.id)) {
+    throw new ApiError(409, 'MODEL_UNAVAILABLE', unavailableMessage(model, 'MISSING_WORKFLOW'), {
+      modelId: model.id,
+      reason: 'MISSING_WORKFLOW',
+    });
+  }
+
+  const warnings: string[] = [];
+  const params = normalizeParams(model, input.params ?? {}, warnings);
+  const resolved = resolveSize(model, params);
+  const etaVars: Record<string, unknown> = { ...params, ...resolved };
+  const etaSec = evaluateEta(route.eta, etaVars);
+  if (etaSec === null && typeof route.eta === 'string') {
+    warnings.push(`Não foi possível calcular o tempo estimado do modelo "${model.name}".`);
+  }
+
+  return {
+    model,
+    provider,
+    route,
+    mode,
+    params,
+    resolved,
+    etaSec,
+    timeoutSec: route.timeoutSec ?? 3600,
+    warnings,
+    missingMedia,
+    ready: missingMedia.length === 0,
+  };
+}
+
+export function unavailableMessage(model: ModelSpec, reason: UnavailableReason | null): string {
+  switch (reason) {
+    case 'DISABLED':
+      return `O modelo "${model.name}" está desativado no catálogo.`;
+    case 'PROVIDER_MISMATCH':
+      return `O modelo "${model.name}" não funciona no motor atual — requer outro motor (catálogo).`;
+    case 'VRAM_INSUFFICIENT':
+      return `O modelo "${model.name}" precisa de ${model.minVramGb} GB de VRAM — sua GPU não tem memória suficiente.`;
+    case 'MISSING_WEIGHTS':
+      return `O modelo "${model.name}" está sem os pesos instalados no ComfyUI.`;
+    case 'MISSING_NODES':
+      return `O modelo "${model.name}" precisa de node packs que não estão instalados no ComfyUI.`;
+    case 'MISSING_WORKFLOW':
+      return `O modelo "${model.name}" está sem o template de workflow no catálogo.`;
+    case 'COMFY_OFFLINE':
+      return `O ComfyUI não está respondendo — abra o ComfyUI e tente novamente para usar "${model.name}".`;
+    default:
+      return `O modelo "${model.name}" não está disponível agora.`;
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "name": "estudio-local.api",
+  "version": "0.1.0",
+  "description": "Estúdio Local — API (Node + Express + TypeScript, persistência em arquivo JSON local)",
+  "type": "module",
+  "main": "src/server.ts",
+  "scripts": {
+    "dev": "tsx watch --clear-screen=false src/server.ts",
+    "build": "tsc",
+    "start": "node dist/server.js",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
+    "test": "node scripts/run-tests.mjs tests/unit tests/integration",
+    "test:unit": "node scripts/run-tests.mjs tests/unit",
+    "catalog:lint": "tsx scripts/lint-catalog.ts"
+  },
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {
+    "compression": "^1.7.4",
+    "cors": "^2.8.6",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1",
+    "express-rate-limit": "^8.7.0",
+    "helmet": "^8.3.0",
+    "multer": "^2.0.2",
+    "uuid": "^11.1.0",
+    "yaml": "^2.8.1",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@types/compression": "^1.8.1",
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/multer": "^2.0.0",
+    "@types/node": "^22.20.1",
+    "tsx": "^4.23.0",
+    "typescript": "^6.0.3"
+  }
+}

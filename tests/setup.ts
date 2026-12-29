@@ -1,0 +1,18 @@
+// SETUP DE TESTES — executado antes de tudo via `--import ./tests/setup.ts`.
+// Injeta o ambiente de teste: banco em memória (arquivo JSON não é tocado),
+// storage em pasta temporária, mock rápido e worker controlado pelos testes.
+import os from 'node:os';
+import path from 'node:path';
+
+process.env['ENVIRONMENT'] = 'test';
+process.env['DATA_FILE'] = ':memory:';
+process.env['STORAGE_DIR'] = path.join(os.tmpdir(), 'estudio-local-tests', String(process.pid));
+process.env['ENGINE_MODE'] = 'mock';
+process.env['MOCK_STEP_MS'] = '5';
+process.env['WORKER_ENABLED'] = 'false';
+process.env['WORKER_POLL_MS'] = '50';
+process.env['WORKER_HEARTBEAT_MS'] = '500';
+process.env['WORKER_ORPHAN_MS'] = '60000';
+process.env['QUEUE_MAX_ACTIVE_PER_USER'] = '10';
+process.env['UPLOAD_MAX_IMAGE_MB'] = '10';
+process.env['TZ'] = 'America/Sao_Paulo';
