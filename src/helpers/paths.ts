@@ -52,6 +52,9 @@ export function contextRoot(): string {
 
 /** Caminho confinado de um arquivo de contexto JSONL (scope: projects | takes). */
 export function contextFilePath(scope: 'projects' | 'takes', id: string): string {
+  if (scope !== 'projects' && scope !== 'takes') {
+    throw new Error('Escopo de contexto inválido');
+  }
   if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) {
     throw new Error('Identificador de contexto inválido');
   }

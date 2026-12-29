@@ -97,6 +97,14 @@ test('contexto em arquivo: take de projeto inclui snapshot do Cofre de Contexto 
   // Projeto: snapshot + take
   assert.equal(ContextStore.read('projects', project.projectId).length, 2);
 
+  // Retry do MESMO take não duplica o snapshot nem o take no histórico do projeto
+  prepareTakeContext(first, project, fakePlan);
+  assert.deepEqual(
+    ContextStore.read('projects', project.projectId).map((entry) => entry.kind),
+    ['project_context', 'take'],
+  );
+  assert.equal(ContextStore.read('takes', first.generationId).length, 2);
+
   // Segundo take com o MESMO contexto de projeto: só acrescenta o take (snapshot não repete)
   const second = fakeGeneration({ projectId: project.projectId, generationId: '44444444-4444-4444-8444-444444444444' });
   prepareTakeContext(second, project, fakePlan);

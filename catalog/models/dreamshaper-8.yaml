@@ -116,10 +116,11 @@ params:
     type: int
     min: 256
     max: 8192
-    default: 2048
     ui: slider
     group: advanced
-    description: Orçamento considerado no plano de memória; o conteúdo do contexto fica em arquivo (storage/context), não em RAM.
+    description: >
+      Orçamento considerado no plano de memória (padrão: RUNTIME_CONTEXT_TOKENS
+      no .env); o conteúdo do contexto fica em arquivo (storage/context), não em RAM.
 
 modes:
   - id: t2i

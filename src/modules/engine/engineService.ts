@@ -1,7 +1,7 @@
 import { env } from '../../config/env.ts';
 import { APP_VERSION, LOCAL_USER_ID } from '../../constants/localUser.ts';
 import { getFfmpegInfo } from '../../helpers/ffmpeg.ts';
-import { dataFilePath, hubBaseUrls, modelsRoot, storageRoot } from '../../helpers/paths.ts';
+import { contextRoot, dataFilePath, hubBaseUrls, modelsRoot, storageRoot } from '../../helpers/paths.ts';
 import { getModels } from '../../catalog/loader.ts';
 import { isModelInstalled } from '../../catalog/plan.ts';
 import CatalogService from '../catalog/catalogService.ts';
@@ -51,7 +51,7 @@ export default class EngineService {
         // com quantização 16/8/4/2/1 bits e contexto em arquivo (não em memória).
         vramBudgetGb: env.RUNTIME_GPU_VRAM_GB,
         contextTokens: env.RUNTIME_CONTEXT_TOKENS,
-        contextDir: 'storage/context',
+        contextDir: contextRoot(),
         forceTier: env.RUNTIME_FORCE_TIER || null,
         memoryNote:
           'Carregamento estilo LM Studio: tenta GPU inteira, depois GPU parcial (VAE na CPU), GPU em blocos do UNet (streaming CPU↔GPU) e por fim RAM/CPU, reduzindo os bits (16 → 8 → 4 → 2 → 1) para caber. O contexto fica em arquivo (storage/context), não em memória; só avisa “não foi possível carregar” quando nenhum plano couber.',

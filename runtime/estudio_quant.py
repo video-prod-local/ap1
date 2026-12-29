@@ -192,7 +192,14 @@ def quantize_model(module: nn.Module, bits: int, group_size: int = GROUP_SIZE_DE
 
 
 def estimate_quantized_bytes(model_fp16_bytes: int, bits: int) -> int:
-    """Tamanho aproximado dos pesos depois de quantizar (bits/16 dos bytes fp16)."""
+    """Tamanho aproximado dos pesos depois de quantizar.
+
+    Só UNet+text encoder (~93%) são quantizados, com escala fp16 por grupo de 64
+    (~0,25 bit/peso); o VAE (~7%) fica em fp16 sem quantizar.
+    """
     if bits >= 16:
         return model_fp16_bytes
-    return int(model_fp16_bytes * (bits / 16.0)) + 64 * 1024  # escalas + overhead pequeno
+    quant = int(model_fp16_bytes * 0.93)
+    packed = int(quant * (bits / 16.0)) + int(quant * (0.25 / 16.0))
+    vae = model_fp16_bytes - quant
+    return packed + vae + 512 * 1024

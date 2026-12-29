@@ -423,7 +423,17 @@ export function planGeneration(input: PlanInput): PlanResult {
   }
 
   const warnings: string[] = [];
-  const params = normalizeParams(model, input.params ?? {}, warnings);
+  // `contextTokens` sem valor explícito usa o orçamento global RUNTIME_CONTEXT_TOKENS
+  // (o YAML declara o parâmetro sem default para não anular o .env).
+  const rawParams: Record<string, unknown> = { ...(input.params ?? {}) };
+  const rawContextTokens = rawParams['contextTokens'];
+  if (
+    (rawContextTokens === undefined || rawContextTokens === null || rawContextTokens === '') &&
+    model.params.some((param) => param.name === 'contextTokens')
+  ) {
+    rawParams['contextTokens'] = env.RUNTIME_CONTEXT_TOKENS;
+  }
+  const params = normalizeParams(model, rawParams, warnings);
   const resolved = resolveSize(model, params);
   const etaVars: Record<string, unknown> = { ...params, ...resolved };
   const etaSec = evaluateEta(route.eta, etaVars);

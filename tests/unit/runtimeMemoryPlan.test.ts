@@ -78,15 +78,15 @@ test('plano de memória: GPU apertada (3 GB) prefere 8 bits na GPU (quase sem pe
   assert.ok(out.candidates.some(([bits, tier]: [number, string]) => bits === 16 && tier === 'ram'));
 });
 
-test('plano de memória: GPU de 2 GB → 8 bits em GPU parcial (VAE na CPU) antes de cair para RAM', opts, () => {
-  const out = runPlan({ job: MODEL, vram: 2 * GB, ram: 10 * GB, device: 'dml' });
+test('plano de memória: GPU de 2,2 GB → 8 bits em GPU parcial (VAE na CPU) antes de cair para RAM', opts, () => {
+  const out = runPlan({ job: MODEL, vram: 2.2 * GB, ram: 10 * GB, device: 'dml' });
   assert.deepEqual(out.candidates[0], [8, 'gpu_partial']);
-  assert.equal(out.rejected.some(([bits, tier]: [number, string]) => bits === 8 && tier === 'gpu_full'), true);
+  assert.equal(out.rejected.some(([bits, tier]: [number, string]) => (bits === 8 && tier === 'gpu_full') || (bits === 16 && tier === 'gpu_partial')), true);
   assert.ok(out.candidates.some(([bits, tier]: [number, string]) => bits === 16 && tier === 'ram'));
 });
 
-test('plano de memória: sem espaço na VRAM (1,8 GB) e com RAM sobrando → usa RAM em 16 bits', opts, () => {
-  const out = runPlan({ job: MODEL, vram: 1.8 * GB, ram: 10 * GB, device: 'dml' });
+test('plano de memória: sem espaço na VRAM (1,95 GB) e com RAM sobrando → usa RAM em 16 bits', opts, () => {
+  const out = runPlan({ job: MODEL, vram: 1.95 * GB, ram: 10 * GB, device: 'dml' });
   assert.deepEqual(out.candidates[0], [16, 'ram']);
   // Ainda oferece 4 bits na GPU como alternativa mais rápida (menor qualidade).
   assert.ok(out.candidates.some(([bits, tier]: [number, string]) => bits === 4 && tier === 'gpu_full'));

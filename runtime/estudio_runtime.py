@@ -175,9 +175,17 @@ def parse_quantization(value):
 
 
 def estimate_quantized_bytes(weights_fp16, bits):
+    """Tamanho dos pesos depois de quantizar.
+
+    Só UNet+text encoder (~93% dos pesos) são quantizados, com escala fp16 por
+    grupo de 64 (~0,25 bit por peso); o VAE (~7%) fica em fp16 sem quantizar.
+    """
     if bits >= 16:
         return weights_fp16
-    return int(weights_fp16 * (bits / 16.0)) + 512 * 1024
+    quant = int(weights_fp16 * 0.93)
+    packed = int(quant * (bits / 16.0)) + int(quant * (0.25 / 16.0))
+    vae = weights_fp16 - quant
+    return packed + vae + 512 * 1024
 
 
 TIER_LABELS = {
@@ -203,9 +211,10 @@ def estimate_need(bits, tier, weights_fp16, context_bytes):
         ram = weights_fp16 + int(1.0 * GB) + context_bytes
         return vram, ram
     if tier == "gpu_blocks":
-        # Um bloco do UNet por vez na GPU (~0.45 GB); pesos ficam na RAM.
+        # Um bloco do UNet por vez na GPU (~0.45 GB); pesos ficam na RAM (inclui o
+        # pico de carga em fp16 antes de quantizar).
         vram = int(0.45 * GB) + int(1.0 * GB)
-        ram = w + int(0.85 * GB) + context_bytes
+        ram = weights_fp16 + w + int(0.85 * GB) + context_bytes
         return vram, ram
     # ram: 16 bits na CPU carrega em fp32 (2x o tamanho fp16) e depois (se quantizado)
     # mantém os pesos comprimidos; o pico é o da carga.
@@ -392,17 +401,23 @@ def override_execution_device(pipe, device):
 
 def is_memory_error(exc):
     text = str(exc).lower()
+    # Padrões específicos de falta de memória/device perdido — nada genérico como
+    # "directml" ou "alloc", para não transformar erro de backend em falso OOM.
     patterns = (
         "out of memory",
-        "could not allocate",
+        "oom",
         "bad_alloc",
         "cannot allocate",
+        "could not allocate",
+        "failed to allocate",
         "not enough memory",
         "insufficient memory",
         "d3d12",
+        "dxgi_error_device_removed",
+        "dxgi_error_device_hung",
         "device removed",
-        "directml",
-        "alloc",
+        "device hung",
+        "vram",
     )
     return any(p in text for p in patterns)
 
@@ -459,7 +474,6 @@ def main():
         raise PlanError(insufficient_message(info), memory_related=True)
 
     tried = []
-    last_error = None
     for plan in candidates:
         label = "%s · %d bits" % (plan["tier"], plan["bits"])
         if tried:
@@ -470,7 +484,6 @@ def main():
             return 0
         except PlanError as exc:
             tried.append({"plan": label, "error": str(exc)[:200]})
-            last_error = exc
             if not exc.memory_related:
                 emit({"type": "error", "code": "ENGINE_UNAVAILABLE", "message": str(exc)[:600]})
                 return 1
@@ -478,21 +491,23 @@ def main():
             gc.collect()
             continue
 
+    # Chegou aqui: todos os planos falharam por memória (erro de negócio retorna no loop).
     all_tried = "; ".join("%s: %s" % (t["plan"], t["error"]) for t in tried)
     message = (
         "Não foi possível carregar/executar o modelo com a memória disponível. "
         "Planos tentados: %s. Dica: escolha 8, 4, 2 ou 1 bits no Avançado, reduza a resolução/etapas ou feche outros programas."
         % all_tried[:400]
     )
-    if last_error is not None and not last_error.memory_related:
-        emit({"type": "error", "code": "ENGINE_UNAVAILABLE", "message": str(last_error)[:600]})
-        return 1
     emit({"type": "error", "code": "INSUFFICIENT_MEMORY", "message": message[:700]})
     return 1
 
 
 def execute_plan(job, plan, torch, device, device_name_str, torch_directml, info, context_entries, context_chars, tried):
-    """Igual a run_plan, mas devolve files/meta (e libera memória em caso de erro)."""
+    """Carrega e executa UM plano de memória (bits + tier); devolve files/meta.
+
+    Libera a memória do pipeline em caso de erro e lança PlanError (com
+    `memory_related` indicando se vale tentar o próximo plano ou abortar).
+    """
     from diffusers import DPMSolverMultistepScheduler
     from PIL import Image
     import estudio_quant
@@ -580,10 +595,25 @@ def execute_plan(job, plan, torch, device, device_name_str, torch_directml, info
                 raise PlanError("Imagem inicial (i2i) não encontrada.", memory_related=False)
             init_image = Image.open(init_path).convert("RGB").resize((width, height))
             strength = float(job.get("strength") or 0.65)
+            pipeline_image = init_image
+            if tier == "gpu_partial" and device.type != "cpu":
+                # Aqui o VAE está na CPU (fp32) mas o pipeline executa na GPU: se
+                # passássemos a PIL, o diffusers moveria a imagem para a GPU e
+                # chamaria vae.encode com o VAE da CPU (erro de device/dtype).
+                # Pré-codificamos na CPU e entregamos os latentes (4 canais), que
+                # o prepare_latents do diffusers aceita direto (pula o vae.encode).
+                vae = pipe.vae
+                vae_params = list(vae.parameters())
+                vae_device = vae_params[0].device if vae_params else torch.device("cpu")
+                vae_dtype = vae_params[0].dtype if vae_params else torch.float32
+                with torch.no_grad():
+                    pixels = pipe.image_processor.preprocess(init_image).to(device=vae_device, dtype=vae_dtype)
+                    init_latents = vae.encode(pixels).latent_dist.sample(generator).detach().float()
+                pipeline_image = init_latents * vae.config.scaling_factor
             latents = pipe(
                 prompt=prompt,
                 negative_prompt=negative,
-                image=init_image,
+                image=pipeline_image,
                 strength=strength,
                 num_inference_steps=steps,
                 guidance_scale=guidance,

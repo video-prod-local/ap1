@@ -117,9 +117,24 @@ function projectSnapshot(project: ProjectRecord, at: string): ContextEntry {
   };
 }
 
+/** JSON canônico (chaves ordenadas recursivamente) — independe da ordem das chaves. */
+function canonicalJson(value: unknown): string {
+  const normalize = (input: unknown): unknown => {
+    if (Array.isArray(input)) return input.map(normalize);
+    if (input && typeof input === 'object') {
+      const record = input as Record<string, unknown>;
+      const sorted: Record<string, unknown> = {};
+      for (const key of Object.keys(record).sort()) sorted[key] = normalize(record[key]);
+      return sorted;
+    }
+    return input;
+  };
+  return JSON.stringify(normalize(value));
+}
+
 function sameSnapshot(a: ContextEntry | null, snapshot: ContextEntry): boolean {
   if (!a || a.kind !== 'project_context') return false;
-  return JSON.stringify({ ...a, at: '' }) === JSON.stringify({ ...snapshot, at: '' });
+  return canonicalJson({ ...a, at: '' }) === canonicalJson({ ...snapshot, at: '' });
 }
 
 /**
@@ -155,12 +170,19 @@ export function prepareTakeContext(generation: GenerationRecord, project: Projec
   writeFileSync(takeFile, `${lines.join('\n')}\n`, 'utf-8');
 
   if (project && snapshot) {
-    const lastSnapshot = ContextStore.lastOfKind('projects', project.projectId, 'project_context');
+    const projectEntries = ContextStore.read('projects', project.projectId);
+    const lastSnapshot = [...projectEntries].reverse().find((entry) => entry.kind === 'project_context') ?? null;
     if (!sameSnapshot(lastSnapshot, snapshot)) {
       ContextStore.append('projects', project.projectId, snapshot);
     }
-    // Registra o take no histórico do projeto (o contexto do projeto cresce em arquivo).
-    ContextStore.append('projects', project.projectId, takeEntry);
+    // Registra o take no histórico do projeto (contexto em arquivo), sem duplicar
+    // quando o job é repetido (retry com o mesmo generationId).
+    const alreadyLogged = projectEntries.some(
+      (entry) => entry.kind === 'take' && entry['generationId'] === generation.generationId,
+    );
+    if (!alreadyLogged) {
+      ContextStore.append('projects', project.projectId, takeEntry);
+    }
   }
 
   const rawTokens = generation.params['contextTokens'];
