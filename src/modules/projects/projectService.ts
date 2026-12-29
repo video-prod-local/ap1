@@ -121,6 +121,8 @@ const updateSceneSchema = sceneFieldsSchema.partial();
 const runSchema = z.object({
   force: z.boolean().optional(),
   fromNodeId: z.string().min(1).optional(),
+  /** Modo Diretor automático: aprova os gates sozinho ao chegar neles (se o conteúdo estiver completo). */
+  autoApprove: z.boolean().optional(),
 });
 
 const gateApproveSchema = z.object({ note: z.string().max(500).optional() });
@@ -575,6 +577,7 @@ export default class ProjectService {
       params: {
         ...(input.force !== undefined ? { force: input.force } : {}),
         ...(input.fromNodeId !== undefined ? { fromNodeId: input.fromNodeId } : {}),
+        ...(input.autoApprove !== undefined ? { autoApprove: input.autoApprove } : {}),
       },
       status: 'queued',
       progress: 0,

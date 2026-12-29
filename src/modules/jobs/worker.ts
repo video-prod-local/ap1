@@ -4,6 +4,7 @@ import { runGenerationJob } from '../engine/generationRunner.ts';
 import { runProjectJob } from '../projects/projectRunner.ts';
 import ProjectRepository from '../projects/projectRepository.ts';
 import { runModelInstallJob } from '../hub/installRunner.ts';
+import { runEditorExportJob } from '../editor/editorRunner.ts';
 import JobRepository from './jobRepository.ts';
 import { syncOrphanGeneration } from './jobService.ts';
 import type { JobRecord } from '../../types/job.ts';
@@ -52,6 +53,10 @@ async function processJob(job: JobRecord): Promise<void> {
   }
   if (job.type === 'model_install') {
     await runModelInstallJob(job);
+    return;
+  }
+  if (job.type === 'editor_export') {
+    await runEditorExportJob(job);
     return;
   }
   const finishedAt = nowIso();

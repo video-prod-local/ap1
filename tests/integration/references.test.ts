@@ -210,11 +210,11 @@ test('referências: upload de imagem/vídeo/áudio (validação), análise com V
   // Lista de referências inclui os uploads com a análise
   const list = await api<any>(srv.baseUrl, '/api/v1/references');
   assert.equal(list.status, 200);
-  const items = list.body.data?.items ?? [];
+  const items: any[] = list.body.data?.items ?? [];
   const listed = items.find((item) => item.id === assetId);
   assert.ok(listed);
   assert.equal(listed.analyzed, true);
-  assert.ok(items.some((item) => item.id === vid.body.data.assetId && item.kind === 'video'));
+  assert.ok(items.some((item: any) => item.id === vid.body.data.assetId && item.kind === 'video'));
 });
 
 test('referências: limites de upload por tipo, VLM ausente e entradas inválidas', opts, async () => {
@@ -286,7 +286,7 @@ test('referências: links no banco aparecem na lista e podem ser removidos', asy
     version: 1,
   });
   const list = await api<any>(srv.baseUrl, '/api/v1/references');
-  const link = (list.body.data?.items ?? []).find((item) => item.id === referenceId);
+  const link = (list.body.data?.items ?? []).find((item: any) => item.id === referenceId);
   assert.ok(link);
   assert.equal(link.source, 'link');
   assert.equal(link.kind, 'link');
@@ -299,7 +299,7 @@ test('referências: links no banco aparecem na lista e podem ser removidos', asy
   const again = await api<any>(srv.baseUrl, `/api/v1/references/${referenceId}`, { method: 'DELETE' });
   assert.equal(again.status, 404);
   const after = await api<any>(srv.baseUrl, '/api/v1/references');
-  assert.equal((after.body.data?.items ?? []).some((item) => item.id === referenceId), false);
+  assert.equal((after.body.data?.items ?? []).some((item: any) => item.id === referenceId), false);
 });
 
 test('geração: descrições das referências entram no prompt respeitando o limite; áudio ignora', async () => {

@@ -17,9 +17,12 @@ import {
   computeClipListHash,
   computeProjectHashes,
   evaluateGates,
+  finalMissing,
   gateValidity,
   GATE_LABELS,
+  keyframesMissing,
   sortedScenes,
+  storyboardMissing,
 } from './projectGates.ts';
 import { validateWorkflow } from './projectWorkflow.ts';
 import type { AssetKind } from '../../enums/asset.ts';
@@ -423,6 +426,35 @@ async function runWorkflow(job: JobRecord, project: ProjectRecord): Promise<void
           gate.hash = null;
           gate.approvedAt = null;
           gate.approvedBy = null;
+        }
+        // Modo Diretor automático: aprova o gate sozinho quando o snapshot está pronto
+        // (briefing → roteiro → keyframes → render/QA → montagem → corte final → completed).
+        if (job.params['autoApprove'] === true) {
+          const missing =
+            key === 'storyboard'
+              ? storyboardMissing(project)
+              : key === 'keyframes'
+                ? keyframesMissing(project, hashes)
+                : finalMissing(project, {
+                    assetExists: (assetId: string) => {
+                      const asset = AssetRepository.getOneById(assetId);
+                      return Boolean(asset && !asset.deletedAt);
+                    },
+                  });
+          if (missing.length === 0) {
+            project.gates[key] = {
+              status: 'approved',
+              hash: hashes[key],
+              approvedAt: nowIso(),
+              approvedBy: 'director',
+              note: 'Aprovado automaticamente (Modo Diretor).',
+            };
+            if (key === 'final' && project.finalAssetId) project.status = 'completed';
+            persist(project);
+            jobLog(job.jobId, 'info', `Gate ${GATE_LABELS[key]} aprovado automaticamente (Modo Diretor).`);
+            break;
+          }
+          jobLog(job.jobId, 'warn', `Modo Diretor: gate ${GATE_LABELS[key]} incompleto (${missing[0]}) — pausado para revisão manual.`);
         }
         project.status = 'awaiting_approval';
         persist(project);
