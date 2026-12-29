@@ -25,6 +25,10 @@ export interface EngineRunInput {
   media: EngineMediaInput[];
   /** Pasta de trabalho temporária (absoluta) para o provider escrever as saídas. */
   workDir: string;
+  /** Contexto em arquivo (JSONL em storage/context) — não residente em memória. */
+  contextFile?: string | null;
+  /** Orçamento de contexto (tokens) considerado no plano de memória do runtime. */
+  contextTokens?: number;
 }
 
 export interface ProgressUpdate {

@@ -12,7 +12,8 @@ tags: [real, sd15, rapido]
 description: >
   Modelo real de imagens (SD 1.5 fine-tune) que roda na sua GPU via runtime
   local. Baixe uma vez pelo Hub de modelos (~2,1 GB) e gere texto→imagem ou
-  imagem→imagem sem internet depois.
+  imagem→imagem sem internet depois. Cabe em 8 GB (16 bits) e, com quantização
+  8/4/2/1 bits, também em GPUs menores ou direto na RAM (mais lento).
 prompt:
   maxChars: 2000
   supportsNegative: true
@@ -91,6 +92,34 @@ params:
     type: seed
     group: advanced
     description: Vazio = aleatória
+  - name: quantization
+    label: Memória (quantização)
+    type: enum
+    options: ["auto", "16", "8", "4", "2", "1"]
+    labels:
+      auto: Automático (melhor que couber)
+      "16": "16 bits (fp16)"
+      "8": "8 bits (recomendado p/ economizar VRAM)"
+      "4": "4 bits (experimental — qualidade menor)"
+      "2": "2 bits (experimental — ruído)"
+      "1": "1 bit (experimental — ruído)"
+    default: auto
+    group: advanced
+    description: >
+      Estilo LM Studio: em Automático o runtime tenta 16 e 8 bits (quase sem
+      perda) na GPU inteira → GPU parcial (VAE na CPU) → RAM/CPU, e só depois
+      4/2/1 bits para caber. Escolher um valor fixa a quantização. Benchmark na
+      RX 580: 8 bits fica visualmente igual ao 16 bits; 4 bits degrada; 2 e
+      1 bits geram ruído (use só para testar).
+  - name: contextTokens
+    label: Contexto (tokens)
+    type: int
+    min: 256
+    max: 8192
+    default: 2048
+    ui: slider
+    group: advanced
+    description: Orçamento considerado no plano de memória; o conteúdo do contexto fica em arquivo (storage/context), não em RAM.
 
 modes:
   - id: t2i

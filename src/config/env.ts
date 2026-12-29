@@ -46,6 +46,12 @@ const envSchema = z.object({
   RUNTIME_LIBS_DIR: z.string().default('runtime/pylibs'),
   RUNTIME_DEVICE: z.enum(['auto', 'dml', 'cpu']).default('auto'),
   RUNTIME_TIMEOUT_MS: z.coerce.number().int().positive().default(1800000),
+  // Orçamento de VRAM (GB) usado pelo plano de memória do runtime (0 = desconhecido).
+  RUNTIME_GPU_VRAM_GB: z.coerce.number().min(0).default(8),
+  // Orçamento de contexto (tokens) considerado no plano de memória; o conteúdo fica em arquivo.
+  RUNTIME_CONTEXT_TOKENS: z.coerce.number().int().min(256).max(32768).default(2048),
+  // Diagnóstico: força um tier de memória (vazio = automático LM Studio-like).
+  RUNTIME_FORCE_TIER: z.enum(['', 'gpu_full', 'gpu_partial', 'gpu_blocks', 'ram']).default(''),
 
   // Gerador Guiado / uploads / fila
   MOCK_STEP_MS: z.coerce.number().int().min(0).max(60000).default(600),

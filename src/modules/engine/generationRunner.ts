@@ -7,8 +7,10 @@ import { getEngineProvider } from '../../providers/engine/index.ts';
 import { RunCancelledError } from '../../providers/engine/types.ts';
 import type { EngineMediaInput, EngineRunInput, ProviderCtx } from '../../providers/engine/types.ts';
 import AssetRepository from '../assets/assetRepository.ts';
+import { prepareTakeContext } from '../context/contextStore.ts';
 import GenerationRepository from '../generations/generationRepository.ts';
 import JobRepository from '../jobs/jobRepository.ts';
+import ProjectRepository from '../projects/projectRepository.ts';
 import type { AssetMeta, AssetRecord } from '../../types/asset.ts';
 import type { GenerationError, GenerationRecord } from '../../types/generation.ts';
 import type { JobRecord } from '../../types/job.ts';
@@ -105,6 +107,17 @@ export async function runGenerationJob(job: JobRecord): Promise<void> {
       });
     }
 
+    // Contexto em ARQUIVO (storage/context): snapshot do Cofre de Contexto (se o
+    // take pertence a um projeto) + os dados do take; o runtime lê o arquivo em
+    // vez de manter o contexto em memória.
+    const project = gen.projectId ? ProjectRepository.getOneById(gen.projectId) : null;
+    const context = prepareTakeContext(gen, project, plan);
+    JobRepository.appendLog(job.jobId, {
+      at: nowIso(),
+      level: 'info',
+      message: `Contexto em arquivo: ${context.contextFile.split(/[\\/]/).slice(-2).join('/')} (${context.entries} entrada(s), ${context.chars} caracteres, orçamento ${context.contextTokens} tokens).`,
+    });
+
     const workDir = await workDirForJob(job.jobId);
     const input: EngineRunInput = {
       jobId: job.jobId,
@@ -118,6 +131,8 @@ export async function runGenerationJob(job: JobRecord): Promise<void> {
       resolved: plan.resolved,
       media,
       workDir,
+      contextFile: context.contextFile,
+      contextTokens: context.contextTokens,
     };
 
     const ctx: ProviderCtx = {

@@ -80,6 +80,8 @@ params:
   - { name: resolution, label: Qualidade, type: enum, options: ["512"], default: "512", ui: segmented }
   - { name: steps, label: Passos, type: int, min: 2, max: 10, default: 4, group: advanced }
   - { name: seed, label: Seed, type: seed, group: advanced }
+  - { name: quantization, label: Memória (quantização), type: enum, options: ["auto", "16", "8", "4", "2", "1"], default: auto, group: advanced }
+  - { name: contextTokens, label: Contexto (tokens), type: int, min: 256, max: 8192, default: 2048, group: advanced }
 modes:
   - { id: t2i, label: Texto para imagem, media: [] }
   - id: i2i
@@ -312,7 +314,7 @@ test('LocalProvider (runtime próprio): gera imagem via processo Python filho, r
     kind: 'image',
     modelId: 'hub-test-image',
     prompt: 'um objeto de teste',
-    params: { aspectRatio: '1:1', resolution: '512', steps: 2, seed: 99 },
+    params: { aspectRatio: '1:1', resolution: '512', steps: 2, seed: 99, quantization: '4', contextTokens: 1024 },
   });
   assert.equal(created.status, 201, JSON.stringify(created.body));
   const generationId = created.body.data.generationId as string;
@@ -332,6 +334,17 @@ test('LocalProvider (runtime próprio): gera imagem via processo Python filho, r
   assert.equal(output.meta.device, 'FakeRuntime');
   assert.equal(output.meta.seed, 99);
   assert.equal(output.meta.steps, 2);
+  // Quantização escolhida chega ao runtime; o contexto em arquivo é criado e lido pelo runtime.
+  assert.equal(output.meta.quantizationBits, '4');
+  assert.equal(output.meta.contextTokens, 1024);
+  assert.equal(output.meta.contextFileEntries, 1);
+  const takeContextFile = path.resolve(env.STORAGE_DIR, 'context', 'takes', `${generationId}.jsonl`);
+  assert.ok(existsSync(takeContextFile), 'contexto do take deve existir em storage/context/takes');
+  const contextEntry = JSON.parse(readFileSync(takeContextFile, 'utf-8').trim().split(/\r?\n/)[0] ?? '{}');
+  assert.equal(contextEntry.kind, 'take');
+  assert.equal(contextEntry.generationId, generationId);
+  assert.equal(contextEntry.params.quantization, '4');
+  assert.deepEqual(contextEntry.resolved, { width: 512, height: 512 });
   const file = await fetch(`${srv.baseUrl}${output.url}`);
   assert.equal(file.status, 200);
   const bytes = new Uint8Array(await file.arrayBuffer());
@@ -351,6 +364,20 @@ test('LocalProvider (runtime próprio): gera imagem via processo Python filho, r
   assert.equal(failedGen.body.data?.error.code, 'ENGINE_UNAVAILABLE');
   assert.ok(String(failedGen.body.data?.error.message).includes('falha simulada do runtime'));
 
+  // Memória insuficiente em todos os planos → VRAM_INSUFFICIENT (sem retry) e mensagem acionável
+  const noMemory = await postJson<any>(srv.baseUrl, '/api/v1/generations', {
+    kind: 'image',
+    modelId: 'hub-test-image',
+    prompt: 'NOMEM de propósito',
+    params: { aspectRatio: '1:1', resolution: '512', steps: 2 },
+  });
+  assert.equal(noMemory.status, 201);
+  await drainQueue();
+  const noMemGen = await api<any>(srv.baseUrl, `/api/v1/generations/${noMemory.body.data.generationId}`);
+  assert.equal(noMemGen.body.data?.status, 'failed');
+  assert.equal(noMemGen.body.data?.error.code, 'VRAM_INSUFFICIENT');
+  assert.ok(String(noMemGen.body.data?.error.message).includes('memória disponível'));
+
   // Cancelamento durante o runtime (processo filho é morto; nada é publicado)
   const slow = await postJson<any>(srv.baseUrl, '/api/v1/generations', {
     kind: 'image',
@@ -368,6 +395,11 @@ test('LocalProvider (runtime próprio): gera imagem via processo Python filho, r
   const cancelledGen = await api<any>(srv.baseUrl, `/api/v1/generations/${slowId}`);
   assert.equal(cancelledGen.body.data?.status, 'cancelled');
   assert.equal(cancelledGen.body.data?.outputs.length, 0);
+
+  // Limpa os arquivos de contexto de take criados neste teste
+  for (const id of [generationId, failing.body.data.generationId, noMemory.body.data.generationId, slowId]) {
+    rmSync(path.resolve(env.STORAGE_DIR, 'context', 'takes', `${id}.jsonl`), { force: true });
+  }
 
   // Restaura ENGINE_MODE para mock e remove o modelo de teste
   setEnv('ENGINE_MODE', 'mock');

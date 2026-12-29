@@ -71,6 +71,8 @@ export class LocalProvider implements EngineProvider {
     const task = input.mode === 'i2i' ? 'img2img' : 'txt2img';
     const startMedia = input.media.find((item) => item.role === 'start_image');
     const params = input.params;
+    const quantizationRaw = typeof params['quantization'] === 'string' ? params['quantization'] : 'auto';
+    const contextTokensRaw = typeof params['contextTokens'] === 'number' ? params['contextTokens'] : input.contextTokens;
     const jobPayload = {
       task,
       pipeline: runtime.pipeline,
@@ -86,6 +88,11 @@ export class LocalProvider implements EngineProvider {
       seed: typeof params['seed'] === 'number' ? params['seed'] : 0,
       strength: typeof params['strength'] === 'number' ? params['strength'] : 0.65,
       initImagePath: startMedia?.absolutePath ?? null,
+      // Lógica de memória estilo LM Studio: auto | 16 | 8 | 4 | 2 | 1 bits.
+      quantization: quantizationRaw,
+      // Contexto em arquivo (JSONL) + orçamento de tokens para o plano de memória.
+      contextFile: input.contextFile ?? null,
+      contextTokens: typeof contextTokensRaw === 'number' && Number.isFinite(contextTokensRaw) ? contextTokensRaw : env.RUNTIME_CONTEXT_TOKENS,
     };
     const jobFile = path.join(input.workDir, 'runtime-job.json');
     await writeFile(jobFile, JSON.stringify(jobPayload, null, 2), 'utf-8');
@@ -112,6 +119,8 @@ export class LocalProvider implements EngineProvider {
           PYTHONUNBUFFERED: '1',
           ESTUDIO_RUNTIME_DEVICE: env.RUNTIME_DEVICE,
           ESTUDIO_RUNTIME_LIBS: libsDir,
+          ESTUDIO_GPU_VRAM_GB: String(env.RUNTIME_GPU_VRAM_GB),
+          ESTUDIO_RUNTIME_FORCE_TIER: env.RUNTIME_FORCE_TIER,
         },
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -216,7 +225,8 @@ export class LocalProvider implements EngineProvider {
         }
         if (runtimeError) {
           const isTimeout = runtimeError.code === 'PROVIDER_TIMEOUT';
-          const isMemory = /out of memory|alloc|vram|memory/i.test(runtimeError.message);
+          const isMemory =
+            runtimeError.code === 'INSUFFICIENT_MEMORY' || /out of memory|memória|insufficient|alloc|vram/i.test(runtimeError.message);
           fail(
             new ApiError(
               isTimeout ? 504 : 500,

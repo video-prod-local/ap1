@@ -47,6 +47,14 @@ export default class EngineService {
         timeoutSec: Math.round(env.RUNTIME_TIMEOUT_MS / 1000),
         modelsDir: env.MODELS_DIR,
         installedModels,
+        // Lógica de memória estilo LM Studio: GPU → GPU parcial → GPU em blocos → RAM,
+        // com quantização 16/8/4/2/1 bits e contexto em arquivo (não em memória).
+        vramBudgetGb: env.RUNTIME_GPU_VRAM_GB,
+        contextTokens: env.RUNTIME_CONTEXT_TOKENS,
+        contextDir: 'storage/context',
+        forceTier: env.RUNTIME_FORCE_TIER || null,
+        memoryNote:
+          'Carregamento estilo LM Studio: tenta GPU inteira, depois GPU parcial (VAE na CPU), GPU em blocos do UNet (streaming CPU↔GPU) e por fim RAM/CPU, reduzindo os bits (16 → 8 → 4 → 2 → 1) para caber. O contexto fica em arquivo (storage/context), não em memória; só avisa “não foi possível carregar” quando nenhum plano couber.',
       },
       hub: {
         baseUrl: hubBaseUrls()[0] ?? env.MODEL_HUB_BASE_URL,

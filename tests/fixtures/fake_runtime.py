@@ -31,6 +31,16 @@ if "FAIL" in prompt:
     emit({"type": "error", "code": "ENGINE_UNAVAILABLE", "message": "falha simulada do runtime"})
     sys.exit(1)
 
+if "NOMEM" in prompt:
+    emit({"type": "error", "code": "INSUFFICIENT_MEMORY", "message": "Não foi possível carregar o modelo com a memória disponível (simulado)."})
+    sys.exit(1)
+
+context_file = job.get("contextFile")
+context_entries = 0
+if context_file and os.path.isfile(context_file):
+    with open(context_file, "r", encoding="utf-8") as handle:
+        context_entries = sum(1 for line in handle if line.strip())
+
 if "SLOW" in prompt:
     for step in range(1, 200):
         emit({"type": "progress", "percent": min(90, 5 + step), "message": "Gerando (passo %d)…" % step})
@@ -67,6 +77,9 @@ emit(
             "guidance": job.get("guidance"),
             "seed": job.get("seed"),
             "task": job.get("task"),
+            "quantizationBits": job.get("quantization"),
+            "contextTokens": job.get("contextTokens"),
+            "contextFileEntries": context_entries,
         },
     }
 )

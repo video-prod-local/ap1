@@ -45,6 +45,19 @@ export function dataFilePath(): string {
   return path.resolve(API_ROOT, env.DATA_FILE);
 }
 
+/** Pasta do contexto em arquivo (JSONL) — o contexto não fica residente em memória. */
+export function contextRoot(): string {
+  return path.join(storageRoot(), 'context');
+}
+
+/** Caminho confinado de um arquivo de contexto JSONL (scope: projects | takes). */
+export function contextFilePath(scope: 'projects' | 'takes', id: string): string {
+  if (!/^[A-Za-z0-9_-]{1,80}$/.test(id)) {
+    throw new Error('Identificador de contexto inválido');
+  }
+  return storagePath(`context/${scope}/${id}.jsonl`);
+}
+
 /** Caminho de um arquivo de asset relativo ao STORAGE_DIR (ex.: assets/local/takes/...). */
 export function storagePath(relativePath: string): string {
   const root = storageRoot();
