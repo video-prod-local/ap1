@@ -1,7 +1,8 @@
 import { v4 as uuidv4 } from 'uuid';
 import { LOCAL_USER_ID } from '../../constants/localUser.ts';
+import { env } from '../../config/env.ts';
 import { ApiError } from '../../exceptions/ApiError.ts';
-import { detectImageType } from '../../helpers/upload.ts';
+import { detectMediaType } from '../../helpers/upload.ts';
 import { fileUrl, removeRelative, saveBuffer, uploadRelativePath } from '../../providers/storage/local.ts';
 import type { AssetRecord } from '../../types/asset.ts';
 import AssetRepository from './assetRepository.ts';
@@ -38,11 +39,20 @@ export default class AssetService {
     if (!input.buffer || input.buffer.length === 0) {
       throw ApiError.badRequest('Arquivo vazio ou não enviado.', 'UPLOAD_INVALID');
     }
-    const detected = detectImageType(input.buffer);
+    const detected = detectMediaType(input.buffer);
     if (!detected) {
-      throw ApiError.badRequest('Formato não suportado. Use PNG, JPG ou WEBP.', 'UPLOAD_INVALID', {
-        allowed: ['image/png', 'image/jpeg', 'image/webp'],
+      throw ApiError.badRequest('Formato não suportado. Use imagem (PNG, JPG, WEBP, GIF), vídeo (MP4, WEBM, MOV, MKV, AVI) ou áudio (WAV, MP3, OGG, FLAC).', 'UPLOAD_INVALID', {
+        allowed: ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'video/mp4', 'video/webm', 'video/quicktime', 'audio/wav', 'audio/mpeg', 'audio/ogg'],
       });
+    }
+    const maxMb = detected.kind === 'image' ? env.UPLOAD_MAX_IMAGE_MB : env.UPLOAD_MAX_VIDEO_MB;
+    if (input.buffer.length > maxMb * 1024 * 1024) {
+      const label = detected.kind === 'image' ? 'Imagens' : detected.kind === 'video' ? 'Vídeos' : 'Áudios';
+      throw ApiError.badRequest(
+        `Arquivo muito grande (${(input.buffer.length / (1024 * 1024)).toFixed(1)} MB). ${label} aceitam até ${maxMb} MB.`,
+        'UPLOAD_INVALID',
+        { maxMb, mediaKind: detected.kind },
+      );
     }
 
     const assetId = uuidv4();
@@ -62,7 +72,7 @@ export default class AssetService {
       mime: detected.mime,
       bytes,
       url: fileUrl(relativePath),
-      meta: { mock: false },
+      meta: { mock: false, uploadMediaKind: detected.kind },
       createdAt: now,
       updatedAt: now,
       deletedAt: null,

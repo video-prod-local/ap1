@@ -1,0 +1,70 @@
+# SmolVLM 256M Instruct — VLM pequeno (~513 MB) para analisar REFERÊNCIAS
+# (imagens, quadros de vídeos e imagens de links) no Gerador Guiado.
+# Roda em CPU pelo runtime próprio (transformers/torch, runtime/estudio_vlm.py):
+# a API abre UM processo por análise, o modelo é carregado só para analisar e o
+# processo termina em seguida (memória liberada — não fica no pool de carregados).
+id: smolvlm-256m-instruct
+name: SmolVLM 256M (visão — analisa referências)
+kind: vision
+status: active
+licenseTier: open_permissive      # Apache-2.0
+minVramGb: 0
+tags: [real, visao, vlm, referencias, imagens, videos, links, cpu, offline]
+recommended: true
+specialties: ["Analisar referências", "Descrever imagens", "Quadros de vídeo", "Links"]
+recommendation: >
+  Modelo de visão pequeno (~513 MB, Apache-2.0) para analisar referências do
+  Gerador: descreve imagens, quadros de vídeos e a imagem de links. Roda em CPU,
+  é carregado só durante a análise (~1,5 s) e descarregado logo depois — não
+  ocupa VRAM nem fica residente no Motor. Instale pelo Explorador para habilitar
+  o botão "Analisar" nas Referências.
+speed: fast
+description: >
+  SmolVLM 256M Instruct (formato transformers, Idefics3): VLM de 256 milhões de
+  parâmetros que descreve uma imagem em uma frase concisa em inglês (sujeito,
+  cenário, cores, luz e estilo). No Estúdio Local é usado para transformar
+  referências (imagem, quadros extraídos de um vídeo pelo ffmpeg, imagem de
+  capa de um link) em descrições que entram no prompt do Gerador. Carregado sob
+  demanda em CPU (~2,5–3 s por imagem + ~8 s de inicialização do Python) e
+  descarregado ao final de cada análise. Use o botão "Analisar" no passo
+  Referências do Gerador.
+prompt:
+  maxChars: 2000
+  supportsNegative: false
+defaultMode: analyze
+
+install:
+  source: huggingface
+  repo: HuggingFaceTB/SmolVLM-256M-Instruct
+  revision: main
+  files:
+    - { path: added_tokens.json, sizeBytes: 4739 }
+    - { path: chat_template.json, sizeBytes: 516 }
+    - { path: config.json, sizeBytes: 7353 }
+    - { path: generation_config.json, sizeBytes: 136 }
+    - { path: model.safetensors, sizeBytes: 513028808 }
+    - { path: preprocessor_config.json, sizeBytes: 486 }
+    - { path: processor_config.json, sizeBytes: 68 }
+    - { path: special_tokens_map.json, sizeBytes: 1069 }
+    - { path: tokenizer.json, sizeBytes: 3548256 }
+    - { path: tokenizer_config.json, sizeBytes: 28336 }
+    - { path: vocab.json, sizeBytes: 800662 }
+  notes: Pesos safetensors (~513 MB) + processor/tokenizer; carregado em fp32 na CPU durante a análise e descarregado em seguida (~1,5 GB de RAM no pico).
+
+runtime:
+  pipeline: vlm
+  precision: fp32
+
+params: []
+
+modes:
+  - id: analyze
+    label: Analisar referências (visão)
+    media: []
+
+routes:
+  - provider: local
+    modes:
+      analyze: { task: vlm }
+    eta: "9 + 0.02 * textChars"
+    timeoutSec: 240

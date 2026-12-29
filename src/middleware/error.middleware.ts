@@ -25,7 +25,7 @@ export function errorMiddleware(error: unknown, req: Request, res: Response, _ne
       res.status(413).json({
         success: false,
         code: 'FILE_TOO_LARGE',
-        message: 'O arquivo excede o tamanho máximo permitido para upload de imagem.',
+        message: 'O arquivo excede o tamanho máximo permitido para upload (imagem, vídeo ou áudio).',
       });
       return;
     }

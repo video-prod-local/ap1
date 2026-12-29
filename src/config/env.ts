@@ -48,6 +48,11 @@ const envSchema = z.object({
   // Runtime de LLM local (roteiro e QA dos projetos — transformers/torch em CPU).
   RUNTIME_LLM_SCRIPT: z.string().default('runtime/estudio_llm.py'),
   RUNTIME_LLM_TIMEOUT_MS: z.coerce.number().int().positive().default(300000),
+  // Runtime de visão (VLM pequeno para analisar referências: carregado só na análise e descarregado).
+  RUNTIME_VLM_SCRIPT: z.string().default('runtime/estudio_vlm.py'),
+  RUNTIME_VLM_TIMEOUT_MS: z.coerce.number().int().positive().default(180000),
+  VLM_MODEL: z.string().default('smolvlm-256m-instruct'),
+  REFERENCE_MAX_FRAMES: z.coerce.number().int().min(1).max(8).default(3),
   RUNTIME_LIBS_DIR: z.string().default('runtime/pylibs'),
   RUNTIME_DEVICE: z.enum(['auto', 'dml', 'cpu']).default('auto'),
   RUNTIME_TIMEOUT_MS: z.coerce.number().int().positive().default(1800000),
@@ -66,6 +71,7 @@ const envSchema = z.object({
   // Gerador Guiado / uploads / fila
   MOCK_STEP_MS: z.coerce.number().int().min(0).max(60000).default(600),
   UPLOAD_MAX_IMAGE_MB: z.coerce.number().positive().default(10),
+  UPLOAD_MAX_VIDEO_MB: z.coerce.number().positive().default(120),
   QUEUE_MAX_ACTIVE_PER_USER: z.coerce.number().int().positive().default(10),
 
   // FFmpeg

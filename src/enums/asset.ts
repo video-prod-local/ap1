@@ -24,6 +24,7 @@ export function assetMediaKind(kind: AssetKind, mime: string): AssetMediaKind | 
     return 'video';
   }
   if (kind === 'take_image' || kind === 'keyframe' || kind === 'reference' || kind === 'upload') {
+    if (mime.startsWith('audio/')) return 'audio';
     return mime.startsWith('video/') ? 'video' : 'image';
   }
   return null;

@@ -5,9 +5,10 @@
 #   - Um interpretador Python 3.10/3.11 com torch (+ torch-directml no Windows/AMD).
 #     Informe o interpretador com -PythonExe (ou ajuste RUNTIME_PYTHON no API/.env).
 #   - Este script instala APENAS diffusers/transformers/huggingface_hub/tokenizers/
-#     accelerate/safetensors (imagem) e piper-tts/pathvalidate (áudio/TTS) numa
-#     pasta isolada (API/runtime/pylibs). O torch e o onnxruntime são os do
-#     interpretador informado — removemos qualquer torch baixado por engano.
+#     accelerate/safetensors (imagem, vídeo, LLM e visão), piper-tts/pathvalidate
+#     e kokoro-onnx/espeakng-loader/phonemizer (áudio/TTS) numa pasta isolada
+#     (API/runtime/pylibs). O torch e o onnxruntime são os do interpretador
+#     informado — removemos qualquer torch baixado por engano.
 #   - Piper: o wheel piper-tts 1.9.3 já traz o espeak-ng embutido; onnxruntime
 #     precisa estar instalado no RUNTIME_PYTHON (o Python do DirectML já tem).
 #
@@ -46,6 +47,10 @@ Write-Host "[runtime] Instalando piper-tts 1.9.3 + pathvalidate (narração/áud
 & $PythonExe -m pip install --target $Target --no-deps "piper-tts==1.9.3" "pathvalidate>=3,<4"
 if ($LASTEXITCODE -ne 0) { throw "pip falhou ao instalar as bibliotecas de áudio (piper-tts)." }
 
+Write-Host "[runtime] Instalando kokoro-onnx 0.7.0 + espeakng-loader + phonemizer (vozes Kokoro em CPU) em $Target ..."
+& $PythonExe -m pip install --target $Target --no-deps "kokoro-onnx==0.7.0" "espeakng-loader==0.2.4" "phonemizer==3.6.0"
+if ($LASTEXITCODE -ne 0) { Write-Warning "kokoro-onnx/espeakng-loader/phonemizer não instalaram — a narradora Kokoro pode não funcionar (o Piper continua funcionando)." }
+
 # O pip pode baixar um torch novo como dependência — removemos para usar o torch
 # (com DirectML) do interpretador configurado em RUNTIME_PYTHON.
 $removeDirs = @("torch", "torchgen", "functorch", "bin", "_distutils_hack")
@@ -67,4 +72,6 @@ $env:PYTHONPATH = $Target
 if ($LASTEXITCODE -ne 0) { throw "Falha ao importar as bibliotecas do runtime." }
 & $PythonExe -c "import piper_tts, onnxruntime; print('ok audio piper-tts', piper_tts.__version__, 'onnxruntime', onnxruntime.__version__)" 2>$null
 if ($LASTEXITCODE -ne 0) { Write-Warning "piper_tts/onnxruntime não importaram — a narração (áudio) pode não funcionar. Instale onnxruntime no interpretador ($PythonExe -m pip install onnxruntime)." }
+& $PythonExe -c "import kokoro_onnx, espeakng_loader, phonemizer; print('ok audio kokoro-onnx + espeakng-loader + phonemizer')" 2>$null
+if ($LASTEXITCODE -ne 0) { Write-Warning "kokoro_onnx/espeakng_loader/phonemizer não importaram — a narradora Kokoro pode não funcionar." }
 Write-Host "[runtime] Pronto. Ajuste RUNTIME_PYTHON no API/.env para '$PythonExe' e use ENGINE_MODE=local."

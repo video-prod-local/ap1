@@ -39,7 +39,7 @@ export interface LoadOptions {
 export interface LoadedModelView {
   modelId: string;
   name: string;
-  kind: 'image' | 'video' | 'audio' | 'text';
+  kind: 'image' | 'video' | 'audio' | 'text' | 'vision';
   options: LoadOptions;
   pipeline: string;
   precision: string;

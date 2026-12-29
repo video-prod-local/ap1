@@ -10,6 +10,7 @@ import RuntimeRouter from './modules/runtime/runtimeRouter.ts';
 import SettingsRouter from './modules/settings/settingsRouter.ts';
 import LlmRouter from './modules/llm/llmRouter.ts';
 import PresetRouter from './modules/presets/presetRouter.ts';
+import ReferenceRouter from './modules/references/referenceRouter.ts';
 
 const router = express.Router();
 
@@ -18,6 +19,7 @@ router.use('/runtime', RuntimeRouter); // modelos carregados (estilo LM Studio):
 router.use('/settings', SettingsRouter); // chaves de API opcionais (guardadas só localmente, mascaradas)
 router.use('/llm', LlmRouter); // LLM local/nuvem: melhorar prompt
 router.use('/presets', PresetRouter); // receitas do Gerador Guiado
+router.use('/references', ReferenceRouter); // referências do Gerador: analisar imagem/vídeo/link com VLM local
 router.use('/projects', ProjectRouter); // projetos: cofre, cenas, gates por hash, workflow, run
 router.use('/catalog', CatalogRouter); // modelos, detalhe e plan
 router.use('/generations', GenerationRouter); // takes: criar/listar/ver/cancelar/excluir

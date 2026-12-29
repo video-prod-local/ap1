@@ -11,7 +11,8 @@ import AssetService from './assetService.ts';
 // disco depois de validado pela assinatura mágica no AssetService.
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: Math.round(env.UPLOAD_MAX_IMAGE_MB * 1024 * 1024), files: 1 },
+  // Limite generoso no multer (o AssetService valida o limite por tipo: imagem vs vídeo/áudio).
+  limits: { fileSize: Math.round(Math.max(env.UPLOAD_MAX_IMAGE_MB, env.UPLOAD_MAX_VIDEO_MB) * 1024 * 1024), files: 1 },
 });
 
 function parseKind(value: unknown): string | undefined {
@@ -40,7 +41,7 @@ export default class AssetController {
       }
       const file = req.file;
       if (!file) {
-        next(ApiError.badRequest('Envie um arquivo de imagem no campo "file".', 'UPLOAD_INVALID'));
+        next(ApiError.badRequest('Envie um arquivo (imagem, vídeo ou áudio) no campo "file".', 'UPLOAD_INVALID'));
         return;
       }
       AssetService.upload(LOCAL_USER_ID, {

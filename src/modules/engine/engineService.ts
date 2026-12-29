@@ -68,6 +68,7 @@ export default class EngineService {
         videoResolution: '480p',
         audioModel: 'piper-pt-br',
         audioModelQuality: 'kokoro-pt-br',
+        visionModel: env.VLM_MODEL,
         contextTokens: env.RUNTIME_CONTEXT_TOKENS,
       },
       note,
@@ -141,6 +142,7 @@ export default class EngineService {
       },
       llm: { mode: env.LLM_MODE, model: env.LLM_MODEL, script: env.RUNTIME_LLM_SCRIPT },
       qa: { mode: env.QA_MODE, model: env.LLM_MODEL },
+      vlm: { model: env.VLM_MODEL, script: env.RUNTIME_VLM_SCRIPT, maxFrames: env.REFERENCE_MAX_FRAMES },
       storage: {
         dir: storageRoot(),
         dataFile: dataFilePath() === ':memory:' ? ':memory:' : env.DATA_FILE,
@@ -153,6 +155,7 @@ export default class EngineService {
       },
       limits: {
         uploadMaxImageMb: env.UPLOAD_MAX_IMAGE_MB,
+        uploadMaxVideoMb: env.UPLOAD_MAX_VIDEO_MB,
         queueMaxActivePerUser: env.QUEUE_MAX_ACTIVE_PER_USER,
       },
     };

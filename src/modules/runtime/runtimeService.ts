@@ -87,6 +87,12 @@ export default class RuntimeService {
         'VALIDATION_ERROR',
       );
     }
+    if (model.kind === 'vision') {
+      throw ApiError.badRequest(
+        `"${model.name}" é um modelo de visão: é carregado em CPU só durante a análise de uma referência e descarregado em seguida — não entra no pool de modelos carregados.`,
+        'VALIDATION_ERROR',
+      );
+    }
     if (!model.routes.some((route) => route.provider === 'local')) {
       throw ApiError.badRequest(`O modelo "${model.name}" não tem rota de execução local no catálogo.`, 'VALIDATION_ERROR');
     }

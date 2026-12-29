@@ -31,6 +31,18 @@ const createSchema = z.object({
     .array(z.object({ role: z.string().trim().min(1), assetId: z.string().trim().min(1) }))
     .max(8)
     .optional(),
+  /** Referências extras analisadas (imagem/vídeo/link): a descrição entra no prompt. */
+  references: z
+    .array(
+      z.object({
+        assetId: z.string().trim().min(1).max(120).optional(),
+        url: z.string().trim().min(1).max(2000).optional(),
+        title: z.string().trim().max(160).optional(),
+        description: z.string().trim().min(1).max(1200),
+      }),
+    )
+    .max(8)
+    .optional(),
 });
 
 export type GenerationCreateInput = z.infer<typeof createSchema>;
@@ -121,6 +133,39 @@ export default class GenerationService {
       });
     }
 
+    // --- referências analisadas (imagem/vídeo/link) → texto no prompt ----------
+    // As descrições geradas pelo VLM local (ou metadados do link) entram no
+    // prompt do take como um bloco extra, respeitando o limite de caracteres.
+    let effectivePrompt = prompt;
+    const referenceNotes: string[] = [];
+    if (input.references && input.references.length > 0) {
+      if (input.kind === 'audio') {
+        warnings.push('Referências extras foram ignoradas na narração: o texto digitado é a única entrada do TTS.');
+      } else {
+        const seen = new Set<string>();
+        for (const ref of input.references) {
+          const description = ref.description.replace(/\s+/g, ' ').trim();
+          if (!description || seen.has(description)) continue;
+          seen.add(description);
+          referenceNotes.push(ref.title ? `${ref.title}: ${description}` : description);
+        }
+        if (referenceNotes.length > 0) {
+          const prefix = effectivePrompt ? '\n\nReference details: ' : 'Reference details: ';
+          const room = maxChars - effectivePrompt.length;
+          if (room <= prefix.length + 24) {
+            warnings.push('As referências analisadas foram ignoradas: o prompt já ocupa o limite de caracteres do modelo.');
+          } else {
+            let block = prefix + referenceNotes.join(' | ');
+            if (block.length > room) {
+              block = `${block.slice(0, room - 1).trimEnd()}…`;
+              warnings.push('As descrições das referências foram resumidas para caber no limite de caracteres do modelo.');
+            }
+            effectivePrompt = `${effectivePrompt}${block}`;
+          }
+        }
+      }
+    }
+
     let negativePrompt = (input.negativePrompt ?? '').trim();
     if (negativePrompt && !plan.model.prompt.supportsNegative) {
       warnings.push('Prompt negativo ignorado: este modelo não suporta prompt negativo.');
@@ -182,6 +227,7 @@ export default class GenerationService {
     if (plan.resolved.fps !== undefined) storedParams['fps'] = plan.resolved.fps;
     if (plan.resolved.frames !== undefined) storedParams['frames'] = plan.resolved.frames;
     if (plan.resolved.durationSec !== undefined) storedParams['durationSec'] = plan.resolved.durationSec;
+    if (referenceNotes.length > 0 && input.kind !== 'audio') storedParams['referenceNotes'] = referenceNotes;
 
     const generationId = uuidv4();
     const jobId = uuidv4();
@@ -196,7 +242,7 @@ export default class GenerationService {
       modelId: plan.model.id,
       modelName: plan.model.name,
       provider: plan.provider,
-      prompt,
+      prompt: effectivePrompt,
       negativePrompt,
       params: storedParams,
       media,

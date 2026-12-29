@@ -19,7 +19,12 @@ test('catálogo carrega os modelos mock e os modelos reais compatíveis (imagem 
     'realistic-vision-51',
     'sd-turbo',
     'sd15-base',
+    'smolvlm-256m-instruct',
   ]);
+  const vision = getModelById('smolvlm-256m-instruct');
+  assert.ok(vision);
+  assert.equal(vision.kind, 'vision');
+  assert.equal(vision.runtime?.pipeline, 'vlm');
   const video = getModelById('mock-video');
   assert.ok(video);
   assert.equal(video.kind, 'video');
