@@ -1,6 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { env } from '../../config/env.ts';
 import { runGenerationJob } from '../engine/generationRunner.ts';
+import { runProjectJob } from '../projects/projectRunner.ts';
+import ProjectRepository from '../projects/projectRepository.ts';
 import JobRepository from './jobRepository.ts';
 import { syncOrphanGeneration } from './jobService.ts';
 import type { JobRecord } from '../../types/job.ts';
@@ -24,6 +26,10 @@ export function recoverOrphanedJobs(): number {
   const changed = JobRepository.recoverOrphans(env.WORKER_ORPHAN_MS);
   for (const job of changed) {
     syncOrphanGeneration(job);
+    if (job.projectId && job.status === 'failed') {
+      const project = ProjectRepository.getOneById(job.projectId);
+      if (project && project.status !== 'completed') ProjectRepository.update(project.projectId, { status: 'in_progress' });
+    }
     JobRepository.appendLog(job.jobId, {
       at: nowIso(),
       level: 'warn',
@@ -38,10 +44,14 @@ async function processJob(job: JobRecord): Promise<void> {
     await runGenerationJob(job);
     return;
   }
+  if (job.type === 'workflow' || job.type === 'scene') {
+    await runProjectJob(job);
+    return;
+  }
   const finishedAt = nowIso();
   JobRepository.update(job.jobId, {
     status: 'failed',
-    error: { code: 'ENGINE_UNAVAILABLE', message: `Tipo de job "${job.type}" ainda não é suportado nesta versão (projetos entram na Fase 2).` },
+    error: { code: 'ENGINE_UNAVAILABLE', message: `Tipo de job "${String(job.type)}" não suportado.` },
     finishedAt,
     lockKey: null,
     workerId: null,

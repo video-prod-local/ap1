@@ -38,6 +38,19 @@ export default class JobRepository {
     return doc;
   }
 
+  static getActiveByProject(userId: string, projectId: string): JobRecord | null {
+    return (
+      db
+        .all<JobRecord>(COLLECTION)
+        .filter(
+          (doc) =>
+            doc.userId === userId &&
+            doc.projectId === projectId &&
+            (doc.status === 'queued' || doc.status === 'running'),
+        )[0] ?? null
+    );
+  }
+
   static getActiveByGeneration(userId: string, generationId: string): JobRecord | null {
     return (
       db

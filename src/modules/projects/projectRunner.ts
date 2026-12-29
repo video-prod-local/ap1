@@ -1,0 +1,853 @@
+import path from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { v4 as uuidv4 } from 'uuid';
+import { env } from '../../config/env.ts';
+import { ApiError } from '../../exceptions/ApiError.ts';
+import { projectDimensions } from '../../helpers/dimensions.ts';
+import { absolutePathOf, fileUrl, ingestFile, projectRelativePath, removeWorkDir, saveBuffer, workDirForJob } from '../../providers/storage/local.ts';
+import { composeMockFinalVideo, generateMockSceneClip, mockEvaluateQa, mockStoryboardScenes, writeKeyframeSvg } from '../../providers/engine/projectMock.ts';
+import { RunCancelledError } from '../../providers/engine/types.ts';
+import AssetRepository from '../assets/assetRepository.ts';
+import JobRepository from '../jobs/jobRepository.ts';
+import ProjectRepository from './projectRepository.ts';
+import {
+  computeClipListHash,
+  computeProjectHashes,
+  evaluateGates,
+  gateValidity,
+  GATE_LABELS,
+  sortedScenes,
+} from './projectGates.ts';
+import { validateWorkflow } from './projectWorkflow.ts';
+import type { AssetKind } from '../../enums/asset.ts';
+import type { AssetMeta, AssetRecord } from '../../types/asset.ts';
+import type { JobRecord } from '../../types/job.ts';
+import type { GateKey, ProjectRecord, SceneDoc, WorkflowNode } from '../../types/project.ts';
+import { idleGate, idleQa } from '../../types/project.ts';
+
+// ============================================================================
+// projectRunner — executa jobs de PROJETO no worker:
+//   • type 'workflow': percorre o grafo padrão (input → llm → gate → image →
+//     gate → video → redraw → qa → post → compose → gate → output), é
+//     idempotente (pula etapas já satisfeitas) e para em gates pendentes com
+//     result.waitingApproval (job `done`).
+//   • type 'scene': rerun de uma cena (etapa keyframe ou render).
+// Tudo em mock (provedor em providers/engine/projectMock.ts) e marcado
+// `meta.mock=true` nos assets.
+// ============================================================================
+
+const RETRYABLE_CODES = new Set(['PROVIDER_UNAVAILABLE', 'PROVIDER_TIMEOUT', 'WORKER_LOST']);
+const FINAL_SCENE_STEP = 'Concluído';
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function cancelled(jobId: string): boolean {
+  return Boolean(JobRepository.getOneById(jobId)?.cancelRequested);
+}
+
+function jobLog(jobId: string, level: 'info' | 'warn' | 'error', message: string): void {
+  JobRepository.appendLog(jobId, { at: nowIso(), level, message });
+}
+
+/** Persiste o estado mutável do projeto (cenas/gates/final/status). */
+function persist(project: ProjectRecord): void {
+  const updated = ProjectRepository.update(project.projectId, {
+    status: project.status,
+    scenes: project.scenes,
+    gates: project.gates,
+    finalAssetId: project.finalAssetId,
+    finalClipHash: project.finalClipHash,
+  });
+  if (updated) {
+    project.updatedAt = updated.updatedAt;
+    project.version = updated.version;
+  }
+}
+
+function clearSceneRender(scene: SceneDoc): void {
+  scene.motionAssetId = null;
+  scene.redrawAssetId = null;
+  scene.clipAssetId = null;
+  scene.qa = idleQa();
+  scene.error = null;
+  scene.status = scene.keyframeAssetId ? 'keyframe_ready' : 'draft';
+}
+
+function clearProjectFinal(project: ProjectRecord): void {
+  project.finalAssetId = null;
+  project.finalClipHash = null;
+}
+
+function isCancelError(error: unknown): boolean {
+  return error instanceof RunCancelledError || (error instanceof Error && error.message === 'CANCELLED');
+}
+
+function markSceneFailed(project: ProjectRecord, scene: SceneDoc, error: unknown): void {
+  const apiError = error instanceof ApiError ? error : null;
+  scene.status = 'failed';
+  scene.error = {
+    code: apiError?.code ?? 'ENGINE_UNAVAILABLE',
+    message: apiError?.message ?? 'Falha ao processar a cena.',
+  };
+  persist(project);
+}
+
+function createProjectAsset(
+  project: ProjectRecord,
+  input: {
+    assetId: string;
+    kind: AssetKind;
+    sceneId: string | null;
+    relativePath: string;
+    mime: string;
+    bytes: number;
+    meta: Omit<AssetMeta, 'mock'> & { mock?: boolean };
+  },
+): AssetRecord {
+  const now = nowIso();
+  const mergedMeta: AssetMeta = {
+    ...input.meta,
+    mock: input.meta.mock === false ? false : true,
+    provider: typeof input.meta['provider'] === 'string' ? input.meta['provider'] : 'mock',
+  };
+  const record: AssetRecord = {
+    assetId: input.assetId,
+    userId: project.userId,
+    projectId: project.projectId,
+    sceneId: input.sceneId,
+    generationId: null,
+    kind: input.kind,
+    filename: input.relativePath,
+    originalName: null,
+    mime: input.mime,
+    bytes: input.bytes,
+    url: fileUrl(input.relativePath),
+    meta: mergedMeta,
+    createdAt: now,
+    updatedAt: now,
+    deletedAt: null,
+    version: 1,
+  };
+  return AssetRepository.create(record);
+}
+
+function finishJobDone(job: JobRecord, result: Record<string, unknown>, step: string): void {
+  const finishedAt = nowIso();
+  JobRepository.update(job.jobId, {
+    status: 'done',
+    progress: 100,
+    currentStep: step,
+    result,
+    finishedAt,
+    lockKey: null,
+    workerId: null,
+    heartbeatAt: null,
+    error: null,
+  });
+  JobRepository.appendLog(job.jobId, { at: finishedAt, level: 'info', message: step });
+}
+
+function handleJobError(job: JobRecord, project: ProjectRecord, error: unknown): void {
+  const finishedAt = nowIso();
+  if (isCancelError(error) || cancelled(job.jobId)) {
+    JobRepository.update(job.jobId, {
+      status: 'cancelled',
+      currentStep: 'Cancelado',
+      finishedAt,
+      lockKey: null,
+      workerId: null,
+      heartbeatAt: null,
+    });
+    JobRepository.appendLog(job.jobId, { at: finishedAt, level: 'warn', message: 'Fluxo cancelado.' });
+    if (project.status !== 'awaiting_approval' && project.status !== 'completed') project.status = 'in_progress';
+    persist(project);
+    return;
+  }
+
+  const apiError = error instanceof ApiError ? error : null;
+  const jobError = {
+    code: apiError?.code ?? 'ENGINE_UNAVAILABLE',
+    message: apiError?.message ?? 'Falha inesperada ao executar o fluxo do projeto.',
+  };
+  if (!apiError) console.error('[projectRunner] erro inesperado:', error);
+
+  const freshJob = JobRepository.getOneById(job.jobId);
+  if (RETRYABLE_CODES.has(jobError.code) && freshJob && freshJob.attempts < freshJob.maxAttempts) {
+    JobRepository.update(job.jobId, {
+      status: 'queued',
+      progress: 0,
+      currentStep: 'Tentando novamente…',
+      workerId: null,
+      heartbeatAt: null,
+      error: null,
+    });
+    JobRepository.appendLog(job.jobId, {
+      at: finishedAt,
+      level: 'warn',
+      message: `Erro transitório (${jobError.code}) — nova tentativa será feita.`,
+    });
+    return;
+  }
+
+  JobRepository.update(job.jobId, {
+    status: 'failed',
+    error: jobError,
+    currentStep: 'Falhou',
+    finishedAt,
+    lockKey: null,
+    workerId: null,
+    heartbeatAt: null,
+  });
+  JobRepository.appendLog(job.jobId, { at: finishedAt, level: 'error', message: `${jobError.code}: ${jobError.message}` });
+  if (project.status === 'completed') project.status = 'in_progress';
+  else if (project.status !== 'awaiting_approval') project.status = 'in_progress';
+  persist(project);
+}
+
+// ============================================================================
+// Entry point chamado pelo worker para jobs type 'workflow' | 'scene'
+// ============================================================================
+
+export async function runProjectJob(job: JobRecord): Promise<void> {
+  const project = job.projectId ? ProjectRepository.getOneById(job.projectId) : null;
+  if (!project || project.deletedAt) {
+    const finishedAt = nowIso();
+    JobRepository.update(job.jobId, {
+      status: 'failed',
+      error: { code: 'NOT_FOUND', message: 'Projeto vinculado ao job não encontrado.' },
+      finishedAt,
+      lockKey: null,
+      workerId: null,
+      heartbeatAt: null,
+    });
+    return;
+  }
+
+  const heartbeat = setInterval(() => {
+    try {
+      JobRepository.heartbeat(job.jobId);
+    } catch {
+      /* não interrompe o fluxo por falha de heartbeat */
+    }
+  }, env.WORKER_HEARTBEAT_MS);
+
+  try {
+    if (job.type === 'scene') await runSceneRerun(job, project);
+    else await runWorkflow(job, project);
+  } catch (error) {
+    handleJobError(job, project, error);
+  } finally {
+    clearInterval(heartbeat);
+    await removeWorkDir(job.jobId);
+  }
+}
+
+// ============================================================================
+// Workflow (projeto)
+// ============================================================================
+
+async function runWorkflow(job: JobRecord, project: ProjectRecord): Promise<void> {
+  const params = job.params as { force?: boolean; fromNodeId?: string };
+  const force = params.force === true;
+  const validated = validateWorkflow(project.workflow);
+  let order: WorkflowNode[] = validated.order;
+  if (typeof params.fromNodeId === 'string') {
+    const index = order.findIndex((node) => node.id === params.fromNodeId);
+    if (index > 0) order = order.slice(index);
+  }
+
+  const total = order.length;
+  const workDir = await workDirForJob(job.jobId);
+  let nodeIndex = 0;
+  let currentLabel = 'Iniciando…';
+
+  const progress = (fraction: number, step: string) => {
+    currentLabel = step;
+    const percent = Math.max(1, Math.min(99, Math.round(((nodeIndex + Math.max(0, Math.min(1, fraction))) / total) * 99)));
+    JobRepository.update(job.jobId, { progress: percent, currentStep: step });
+  };
+
+  project.status = 'in_progress';
+  persist(project);
+  jobLog(job.jobId, 'info', `Fluxo iniciado (${total} nó(s) — ${currentLabel}).`);
+
+  for (nodeIndex = 0; nodeIndex < order.length; nodeIndex++) {
+    const node = order[nodeIndex] as WorkflowNode;
+    if (cancelled(job.jobId)) throw new RunCancelledError();
+    const nodeParams = node.params ?? {};
+
+    switch (node.type) {
+      case 'input': {
+        progress(0.5, 'Carregando contexto…');
+        const hash = computeProjectHashes(project).context;
+        jobLog(job.jobId, 'info', `Contexto carregado — H_context ${hash.slice(0, 12)}.`);
+        break;
+      }
+
+      case 'note':
+        break;
+
+      case 'llm': {
+        progress(0.1, 'Gerando roteiro com IA…');
+        const hasScenes = project.scenes.length > 0;
+        if (!hasScenes || force) {
+          const sceneCount = typeof nodeParams['sceneCount'] === 'number' ? nodeParams['sceneCount'] : 0;
+          const scenes = mockStoryboardScenes(project, sceneCount);
+          project.scenes = scenes;
+          clearProjectFinal(project);
+          project.gates.storyboard = { ...idleGate(), status: 'pending' };
+          project.gates.keyframes = idleGate();
+          project.gates.final = idleGate();
+          persist(project);
+          jobLog(job.jobId, 'info', `Roteiro gerado: ${scenes.length} cena(s).`);
+          progress(0.9, 'Roteiro gerado');
+        } else {
+          if (project.gates.storyboard.status === 'idle') {
+            project.gates.storyboard.status = 'pending';
+            persist(project);
+          }
+          jobLog(job.jobId, 'info', 'Roteiro existente mantido (use force=true para regerar).');
+        }
+        break;
+      }
+
+      case 'gate': {
+        const key = node.gate as GateKey;
+        const hashes = computeProjectHashes(project);
+        const validity = gateValidity(project, hashes);
+        if (validity[key]) {
+          jobLog(job.jobId, 'info', `Gate ${GATE_LABELS[key]} aprovado (${hashes[key].slice(0, 12)}).`);
+          break;
+        }
+        const gate = project.gates[key];
+        if (gate.status === 'idle' || (gate.status === 'approved' && !validity[key])) {
+          gate.status = 'pending';
+          gate.hash = null;
+          gate.approvedAt = null;
+          gate.approvedBy = null;
+        }
+        project.status = 'awaiting_approval';
+        persist(project);
+        finishJobDone(
+          job,
+          { waitingApproval: key, processedScenes: project.scenes.length },
+          `Aguardando aprovação: ${GATE_LABELS[key]}`,
+        );
+        jobLog(job.jobId, 'info', `Fluxo pausado no gate ${GATE_LABELS[key]} — aguardando aprovação.`);
+        return;
+      }
+
+      case 'image': {
+        progress(0.05, 'Gerando keyframes…');
+        const regenerate = force || nodeParams['regenerate'] === true;
+        const scenes = sortedScenes(project.scenes);
+        if (scenes.length === 0) {
+          throw new ApiError(400, 'NO_SCENES', 'Não há cenas para gerar keyframes — adicione cenas ou gere o roteiro.');
+        }
+        for (let i = 0; i < scenes.length; i++) {
+          if (cancelled(job.jobId)) throw new RunCancelledError();
+          const scene = scenes[i] as SceneDoc;
+          if (scene.keyframeAssetId && !regenerate) continue;
+          progress(0.05 + (i / scenes.length) * 0.85, `Gerando keyframe ${i + 1}/${scenes.length}: ${scene.title}`);
+          try {
+            const svgPath = path.join(workDir, `keyframe-${scene.sceneId}.svg`);
+            const size = await writeKeyframeSvg(project, scene, scene.order, scenes.length, svgPath);
+            const assetId = uuidv4();
+            const relative = projectRelativePath(project.projectId, assetId, 'svg');
+            const { bytes } = await ingestFile(svgPath, relative);
+            createProjectAsset(project, {
+              assetId,
+              kind: 'keyframe',
+              sceneId: scene.sceneId,
+              relativePath: relative,
+              mime: 'image/svg+xml',
+              bytes,
+              meta: {
+                modelId: typeof nodeParams['model'] === 'string' ? nodeParams['model'] : undefined,
+                mode: 'keyframe',
+                prompt: scene.prompt,
+                negativePrompt: scene.negativePrompt,
+                width: size.width,
+                height: size.height,
+                ...(scene.seed !== null ? { seed: scene.seed } : {}),
+                params: { steps: nodeParams['steps'] ?? null },
+              },
+            });
+            scene.keyframeAssetId = assetId;
+            clearSceneRender(scene);
+            scene.status = 'keyframe_ready';
+            clearProjectFinal(project);
+            persist(project);
+          } catch (error) {
+            markSceneFailed(project, scene, error);
+            throw error;
+          }
+        }
+        evaluateGates(project);
+        // Só vira "pending" se o gate ainda não foi aprovado para o snapshot atual
+        // (evaluateGates já invalidou caso algum keyframe tenha mudado).
+        if (project.gates.keyframes.status === 'idle') {
+          project.gates.keyframes.status = 'pending';
+        }
+        persist(project);
+        progress(1, 'Keyframes geradas');
+        break;
+      }
+
+      case 'video': {
+        progress(0.05, 'Gerando movimento base…');
+        const regenerate = force || nodeParams['regenerate'] === true;
+        const scenes = sortedScenes(project.scenes);
+        if (scenes.length === 0) throw new ApiError(400, 'NO_SCENES', 'Não há cenas para gerar movimento.');
+        for (let i = 0; i < scenes.length; i++) {
+          if (cancelled(job.jobId)) throw new RunCancelledError();
+          const scene = scenes[i] as SceneDoc;
+          if (scene.motionAssetId && !regenerate) continue;
+          if (!scene.keyframeAssetId) {
+            throw new ApiError(409, 'GATE_NOT_READY', `Cena ${scene.order + 1}: gere o keyframe antes do movimento.`);
+          }
+          progress(0.05 + (i / scenes.length) * 0.85, `Gerando movimento ${i + 1}/${scenes.length}: ${scene.title}`);
+          try {
+            const outPath = path.join(workDir, `motion-${scene.sceneId}.mp4`);
+            const result = await generateMockSceneClip({
+              outputPath: outPath,
+              project,
+              scene,
+              index: scene.order,
+              total: scenes.length,
+              shouldCancel: () => cancelled(job.jobId),
+            });
+            const assetId = uuidv4();
+            const relative = projectRelativePath(project.projectId, assetId, 'mp4');
+            const { bytes } = await ingestFile(outPath, relative);
+            createProjectAsset(project, {
+              assetId,
+              kind: 'motion',
+              sceneId: scene.sceneId,
+              relativePath: relative,
+              mime: 'video/mp4',
+              bytes,
+              meta: {
+                modelId: typeof nodeParams['model'] === 'string' ? nodeParams['model'] : undefined,
+                mode: 'motion',
+                prompt: scene.prompt,
+                width: result.width,
+                height: result.height,
+                durationSec: result.durationSec,
+                fps: result.fps,
+                ...(scene.seed !== null ? { seed: scene.seed } : {}),
+                params: { sceneId: scene.sceneId },
+              },
+            });
+            scene.motionAssetId = assetId;
+            scene.redrawAssetId = null;
+            scene.clipAssetId = null;
+            scene.qa = idleQa();
+            scene.error = null;
+            scene.status = 'motion_ready';
+            clearProjectFinal(project);
+            persist(project);
+          } catch (error) {
+            if (isCancelError(error)) throw new RunCancelledError();
+            markSceneFailed(project, scene, error);
+            throw error;
+          }
+        }
+        evaluateGates(project);
+        persist(project);
+        progress(1, 'Movimento base gerado');
+        break;
+      }
+
+      case 'redraw': {
+        progress(0.05, 'Redesenhando cenas…');
+        const regenerate = force || nodeParams['regenerate'] === true;
+        const scenes = sortedScenes(project.scenes);
+        for (let i = 0; i < scenes.length; i++) {
+          if (cancelled(job.jobId)) throw new RunCancelledError();
+          const scene = scenes[i] as SceneDoc;
+          if (scene.redrawAssetId && !regenerate) continue;
+          if (!scene.motionAssetId) {
+            throw new ApiError(409, 'GATE_NOT_READY', `Cena ${scene.order + 1}: movimento base ausente — rode a etapa de movimento.`);
+          }
+          try {
+            const source = AssetRepository.getOneById(scene.motionAssetId);
+            if (!source || source.deletedAt) throw new ApiError(404, 'NOT_FOUND', `Clipe de movimento da cena ${scene.order + 1} não encontrado.`);
+            const data = await readFile(absolutePathOf(source.filename));
+            const assetId = uuidv4();
+            const relative = projectRelativePath(project.projectId, assetId, 'mp4');
+            const { bytes } = await saveBuffer(relative, data);
+            createProjectAsset(project, {
+              assetId,
+              kind: 'redraw',
+              sceneId: scene.sceneId,
+              relativePath: relative,
+              mime: 'video/mp4',
+              bytes,
+              meta: {
+                ...source.meta,
+                mock: true,
+                provider: 'mock',
+                mode: 'redraw',
+                modelId: typeof nodeParams['model'] === 'string' ? nodeParams['model'] : undefined,
+                params: { ...(source.meta.params ?? {}), denoise: nodeParams['denoise'] ?? null, fromAssetId: scene.motionAssetId },
+              },
+            });
+            scene.redrawAssetId = assetId;
+            scene.clipAssetId = null;
+            scene.qa = idleQa();
+            scene.error = null;
+            scene.status = 'redraw_ready';
+            clearProjectFinal(project);
+            persist(project);
+          } catch (error) {
+            markSceneFailed(project, scene, error);
+            throw error;
+          }
+        }
+        evaluateGates(project);
+        persist(project);
+        progress(1, 'Cenas redesenhadas');
+        break;
+      }
+
+      case 'qa': {
+        progress(0.05, 'Avaliando aderência (QA)…');
+        const minScore = typeof nodeParams['minScore'] === 'number' ? nodeParams['minScore'] : 0.75;
+        const scenes = sortedScenes(project.scenes);
+        const failed: string[] = [];
+        for (const scene of scenes) {
+          if (cancelled(job.jobId)) throw new RunCancelledError();
+          if (scene.qa.status === 'passed') continue;
+          scene.qa = mockEvaluateQa(project, scene, minScore);
+          scene.status = scene.qa.status === 'passed' ? 'qa_passed' : 'qa_failed';
+          if (scene.qa.status === 'failed') failed.push(scene.sceneId);
+        }
+        evaluateGates(project);
+        persist(project);
+        if (failed.length > 0) {
+          project.status = 'in_progress';
+          persist(project);
+          finishJobDone(job, { needsReview: failed, processedScenes: scenes.length }, `QA reprovada em ${failed.length} cena(s) — revise`);
+          jobLog(job.jobId, 'warn', `QA reprovada em ${failed.length} cena(s): revise as cenas e use "Renderizar cena".`);
+          return;
+        }
+        progress(1, 'QA aprovada');
+        break;
+      }
+
+      case 'post': {
+        progress(0.05, 'Pós-produzindo cenas…');
+        const scenes = sortedScenes(project.scenes);
+        for (let i = 0; i < scenes.length; i++) {
+          if (cancelled(job.jobId)) throw new RunCancelledError();
+          const scene = scenes[i] as SceneDoc;
+          if (scene.clipAssetId && !force) continue;
+          if (!scene.redrawAssetId) {
+            throw new ApiError(409, 'GATE_NOT_READY', `Cena ${scene.order + 1}: clipe redesenhado ausente — rode as etapas anteriores.`);
+          }
+          try {
+            const source = AssetRepository.getOneById(scene.redrawAssetId);
+            if (!source || source.deletedAt) throw new ApiError(404, 'NOT_FOUND', `Clipe da cena ${scene.order + 1} não encontrado.`);
+            const data = await readFile(absolutePathOf(source.filename));
+            const assetId = uuidv4();
+            const relative = projectRelativePath(project.projectId, assetId, 'mp4');
+            const { bytes } = await saveBuffer(relative, data);
+            createProjectAsset(project, {
+              assetId,
+              kind: 'clip',
+              sceneId: scene.sceneId,
+              relativePath: relative,
+              mime: 'video/mp4',
+              bytes,
+              meta: {
+                ...source.meta,
+                mock: true,
+                provider: 'mock',
+                mode: 'post',
+                prompt: scene.prompt,
+                onScreenText: scene.onScreenText,
+                params: { ...(source.meta.params ?? {}), fromAssetId: scene.redrawAssetId, upscale: nodeParams['upscale'] === true },
+              },
+            });
+            scene.clipAssetId = assetId;
+            scene.error = null;
+            scene.status = 'clip_ready';
+            clearProjectFinal(project);
+            persist(project);
+          } catch (error) {
+            markSceneFailed(project, scene, error);
+            throw error;
+          }
+        }
+        evaluateGates(project);
+        persist(project);
+        progress(1, 'Pós-produção concluída');
+        break;
+      }
+
+      case 'compose': {
+        progress(0.05, 'Montando o vídeo final…');
+        const scenes = sortedScenes(project.scenes);
+        if (scenes.length === 0) throw new ApiError(400, 'NO_SCENES', 'Não há cenas para montar o vídeo final.');
+        const missingClip = scenes.find((scene) => !scene.clipAssetId);
+        if (missingClip) {
+          throw new ApiError(409, 'GATE_NOT_READY', `Cena ${missingClip.order + 1}: clipe ausente — todas as cenas precisam de clipe para a montagem.`);
+        }
+        const clipHash = computeClipListHash(project);
+        if (project.finalAssetId && project.finalClipHash === clipHash && !force) {
+          jobLog(job.jobId, 'info', 'Vídeo final já está atualizado — montagem reaproveitada.');
+          break;
+        }
+        const clipPaths = scenes.map((scene) => {
+          const asset = AssetRepository.getOneById(scene.clipAssetId as string);
+          if (!asset || asset.deletedAt) throw new ApiError(404, 'NOT_FOUND', `Clipe da cena ${scene.order + 1} não encontrado no storage.`);
+          return absolutePathOf(asset.filename);
+        });
+        const dims = projectDimensions(project.format.aspectRatio);
+        const fps = project.format.fps === 30 ? 30 : 24;
+        const outPath = path.join(workDir, 'final.mp4');
+        try {
+          await composeMockFinalVideo({
+            outputPath: outPath,
+            clipPaths,
+            tmpDir: workDir,
+            fps,
+            width: dims.width,
+            height: dims.height,
+            shouldCancel: () => cancelled(job.jobId),
+          });
+        } catch (error) {
+          if (isCancelError(error)) throw new RunCancelledError();
+          throw error;
+        }
+        const assetId = uuidv4();
+        const relative = projectRelativePath(project.projectId, assetId, 'mp4');
+        const { bytes } = await ingestFile(outPath, relative);
+        const totalDuration = scenes.reduce((sum, scene) => sum + scene.durationSec, 0);
+        createProjectAsset(project, {
+          assetId,
+          kind: 'final',
+          sceneId: null,
+          relativePath: relative,
+          mime: 'video/mp4',
+          bytes,
+          meta: {
+            mode: 'compose',
+            prompt: project.name,
+            width: dims.width,
+            height: dims.height,
+            durationSec: totalDuration,
+            fps,
+            params: { scenes: scenes.length, clipHash: clipHash.slice(0, 12) },
+          },
+        });
+        project.finalAssetId = assetId;
+        project.finalClipHash = clipHash;
+        evaluateGates(project);
+        const finalGate = project.gates.final;
+        if (finalGate.status === 'idle' || finalGate.status === 'approved') {
+          finalGate.status = 'pending';
+          finalGate.hash = null;
+          finalGate.approvedAt = null;
+          finalGate.approvedBy = null;
+        }
+        project.status = 'in_progress';
+        persist(project);
+        progress(1, 'Vídeo final montado');
+        break;
+      }
+
+      case 'output': {
+        const hashes = computeProjectHashes(project);
+        const validity = gateValidity(project, hashes);
+        if (validity.final && project.finalAssetId) {
+          project.status = 'completed';
+          persist(project);
+          jobLog(job.jobId, 'info', 'Projeto concluído — corte final aprovado.');
+        } else {
+          jobLog(job.jobId, 'info', 'Fluxo terminou sem gate final aprovado.');
+        }
+        break;
+      }
+
+      default:
+        throw new ApiError(400, 'WORKFLOW_INVALID', `Tipo de nó desconhecido: ${String((node as { type?: unknown }).type)}`);
+    }
+  }
+
+  const outputAssetIds = project.finalAssetId ? [project.finalAssetId] : [];
+  finishJobDone(
+    job,
+    { completed: project.status === 'completed', outputAssetIds, processedScenes: project.scenes.length },
+    project.status === 'completed' ? FINAL_SCENE_STEP : 'Fluxo concluído',
+  );
+}
+
+// ============================================================================
+// Rerun por cena: stage 'keyframe' | 'render'
+// ============================================================================
+
+async function runSceneRerun(job: JobRecord, project: ProjectRecord): Promise<void> {
+  const stage = String(job.params['stage'] ?? '');
+  const scene = project.scenes.find((item) => item.sceneId === job.sceneId);
+  if (!scene) throw new ApiError(404, 'SCENE_NOT_FOUND', 'Cena não encontrada.');
+
+  const hashes = computeProjectHashes(project);
+  const validity = gateValidity(project, hashes);
+  if (stage === 'keyframe' && !validity.storyboard) {
+    throw new ApiError(409, 'GATE_NOT_READY', 'Aprove o roteiro antes de gerar keyframes.');
+  }
+  if (stage === 'render' && !validity.keyframes) {
+    throw new ApiError(409, 'GATE_NOT_READY', 'Aprove os keyframes antes de renderizar a cena.');
+  }
+  if (stage !== 'keyframe' && stage !== 'render') {
+    throw new ApiError(400, 'VALIDATION_ERROR', 'Etapa inválida: use "keyframe" ou "render".');
+  }
+
+  const workDir = await workDirForJob(job.jobId);
+  const scenes = sortedScenes(project.scenes);
+  const totalScenes = scenes.length;
+  const step = (percent: number, message: string) => JobRepository.update(job.jobId, { progress: percent, currentStep: message });
+
+  project.status = 'in_progress';
+  persist(project);
+  jobLog(job.jobId, 'info', `Rerun da cena ${scene.order + 1} (${scene.title}) — etapa ${stage}.`);
+
+  try {
+    if (stage === 'keyframe') {
+      if (cancelled(job.jobId)) throw new RunCancelledError();
+      step(15, `Gerando keyframe: ${scene.title}…`);
+      const svgPath = path.join(workDir, `keyframe-${scene.sceneId}.svg`);
+      const size = await writeKeyframeSvg(project, scene, scene.order, totalScenes, svgPath);
+      const assetId = uuidv4();
+      const relative = projectRelativePath(project.projectId, assetId, 'svg');
+      const { bytes } = await ingestFile(svgPath, relative);
+      createProjectAsset(project, {
+        assetId,
+        kind: 'keyframe',
+        sceneId: scene.sceneId,
+        relativePath: relative,
+        mime: 'image/svg+xml',
+        bytes,
+        meta: {
+          mode: 'keyframe',
+          modelId: 'mock-image',
+          prompt: scene.prompt,
+          negativePrompt: scene.negativePrompt,
+          width: size.width,
+          height: size.height,
+          ...(scene.seed !== null ? { seed: scene.seed } : {}),
+        },
+      });
+      scene.keyframeAssetId = assetId;
+      clearSceneRender(scene);
+      scene.status = 'keyframe_ready';
+      clearProjectFinal(project);
+      evaluateGates(project);
+      persist(project);
+      finishJobDone(job, { sceneId: scene.sceneId, stage, keyframeAssetId: assetId }, 'Keyframe regenerada');
+      return;
+    }
+
+    // stage === 'render': motion → redraw → qa → post
+    step(10, `Gerando movimento: ${scene.title}…`);
+    clearSceneRender(scene);
+    clearProjectFinal(project);
+    persist(project);
+    if (cancelled(job.jobId)) throw new RunCancelledError();
+    const motionPath = path.join(workDir, `motion-${scene.sceneId}.mp4`);
+    const motion = await generateMockSceneClip({
+      outputPath: motionPath,
+      project,
+      scene,
+      index: scene.order,
+      total: totalScenes,
+      shouldCancel: () => cancelled(job.jobId),
+    });
+    const motionId = uuidv4();
+    const motionRel = projectRelativePath(project.projectId, motionId, 'mp4');
+    const motionBytes = (await ingestFile(motionPath, motionRel)).bytes;
+    createProjectAsset(project, {
+      assetId: motionId,
+      kind: 'motion',
+      sceneId: scene.sceneId,
+      relativePath: motionRel,
+      mime: 'video/mp4',
+      bytes: motionBytes,
+      meta: {
+        mode: 'motion',
+        modelId: 'mock-video',
+        prompt: scene.prompt,
+        width: motion.width,
+        height: motion.height,
+        durationSec: motion.durationSec,
+        fps: motion.fps,
+        ...(scene.seed !== null ? { seed: scene.seed } : {}),
+      },
+    });
+    scene.motionAssetId = motionId;
+    scene.status = 'motion_ready';
+    persist(project);
+
+    step(45, `Redesenhando: ${scene.title}…`);
+    if (cancelled(job.jobId)) throw new RunCancelledError();
+    const motionData = await readFile(absolutePathOf(motionRel));
+    const redrawId = uuidv4();
+    const redrawRel = projectRelativePath(project.projectId, redrawId, 'mp4');
+    const redrawBytes = (await saveBuffer(redrawRel, motionData)).bytes;
+    createProjectAsset(project, {
+      assetId: redrawId,
+      kind: 'redraw',
+      sceneId: scene.sceneId,
+      relativePath: redrawRel,
+      mime: 'video/mp4',
+      bytes: redrawBytes,
+      meta: { mode: 'redraw', modelId: 'sd15-lcm', prompt: scene.prompt, width: motion.width, height: motion.height, durationSec: motion.durationSec, fps: motion.fps, ...(scene.seed !== null ? { seed: scene.seed } : {}) },
+    });
+    scene.redrawAssetId = redrawId;
+    scene.status = 'redraw_ready';
+    persist(project);
+
+    step(70, `Avaliando QA: ${scene.title}…`);
+    scene.qa = mockEvaluateQa(project, scene, 0.75);
+    if (scene.qa.status === 'failed') {
+      scene.status = 'qa_failed';
+      evaluateGates(project);
+      persist(project);
+      finishJobDone(job, { sceneId: scene.sceneId, stage, needsReview: [scene.sceneId] }, 'QA reprovada — revise a cena');
+      jobLog(job.jobId, 'warn', `QA reprovada na cena ${scene.order + 1}: ${scene.qa.notes.join(' ')}`);
+      return;
+    }
+    scene.status = 'qa_passed';
+    persist(project);
+
+    step(85, `Pós-produzindo: ${scene.title}…`);
+    if (cancelled(job.jobId)) throw new RunCancelledError();
+    const redrawData = await readFile(absolutePathOf(redrawRel));
+    const clipId = uuidv4();
+    const clipRel = projectRelativePath(project.projectId, clipId, 'mp4');
+    const clipBytes = (await saveBuffer(clipRel, redrawData)).bytes;
+    createProjectAsset(project, {
+      assetId: clipId,
+      kind: 'clip',
+      sceneId: scene.sceneId,
+      relativePath: clipRel,
+      mime: 'video/mp4',
+      bytes: clipBytes,
+      meta: { mode: 'post', prompt: scene.prompt, onScreenText: scene.onScreenText, width: motion.width, height: motion.height, durationSec: motion.durationSec, fps: motion.fps, ...(scene.seed !== null ? { seed: scene.seed } : {}) },
+    });
+    scene.clipAssetId = clipId;
+    scene.status = 'clip_ready';
+    scene.error = null;
+    evaluateGates(project);
+    persist(project);
+    jobLog(job.jobId, 'info', 'Cena renderizada — rode "Executar fluxo" para recompor o vídeo final.');
+    finishJobDone(job, { sceneId: scene.sceneId, stage, clipAssetId: clipId }, 'Cena renderizada');
+  } catch (error) {
+    if (!isCancelError(error)) markSceneFailed(project, scene, error);
+    throw error;
+  }
+}

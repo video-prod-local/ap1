@@ -5,6 +5,7 @@ import { sendSuccess } from '../../helpers/apiResponse.ts';
 import { GENERATION_KINDS, GENERATION_STATUSES } from '../../enums/generation.ts';
 import type { GenerationKind, GenerationStatus } from '../../enums/generation.ts';
 import GenerationService from './generationService.ts';
+import ProjectService from '../projects/projectService.ts';
 
 function parseKind(value: unknown): GenerationKind | undefined {
   if (value === undefined || value === null || value === '') return undefined;
@@ -53,8 +54,13 @@ export default class GenerationController {
     return sendSuccess(res, generation);
   }
 
-  static remove(req: Request, res: Response) {
-    const result = GenerationService.remove(LOCAL_USER_ID, String(req.params['generationId'] ?? ''));
+  static async remove(req: Request, res: Response) {
+    const result = await GenerationService.remove(LOCAL_USER_ID, String(req.params['generationId'] ?? ''));
+    return sendSuccess(res, result);
+  }
+
+  static async saveToProject(req: Request, res: Response) {
+    const result = await ProjectService.saveTakeToProject(LOCAL_USER_ID, String(req.params['generationId'] ?? ''), req.body);
     return sendSuccess(res, result);
   }
 }

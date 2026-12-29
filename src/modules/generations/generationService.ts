@@ -6,6 +6,7 @@ import { ApiError } from '../../exceptions/ApiError.ts';
 import { assetMediaKind } from '../../enums/asset.ts';
 import { GENERATION_KINDS } from '../../enums/generation.ts';
 import type { GenerationKind, GenerationStatus } from '../../enums/generation.ts';
+import { removeRelative } from '../../providers/storage/local.ts';
 import AssetRepository from '../assets/assetRepository.ts';
 import AssetService from '../assets/assetService.ts';
 import type { AssetView } from '../assets/assetService.ts';
@@ -320,13 +321,25 @@ export default class GenerationService {
     return toView(updated as GenerationRecord);
   }
 
-  static remove(userId: string, generationId: string): { generationId: string; deleted: true } {
+  static async remove(userId: string, generationId: string): Promise<{ generationId: string; deleted: true }> {
     const record = GenerationRepository.getOneForUser(userId, generationId);
     if (!record) throw ApiError.notFound('Geração não encontrada.');
     if (record.status === 'queued' || record.status === 'running') {
       throw ApiError.conflict('Cancele a geração antes de excluí-la.', 'CONFLICT');
     }
     GenerationRepository.softDelete(userId, generationId);
+
+    // Remove também os assets de saída que não foram salvos em nenhum projeto.
+    for (const assetId of record.outputAssetIds) {
+      const asset = AssetRepository.getOneForUser(userId, assetId);
+      if (!asset) continue;
+      if (asset.projectId) continue; // vinculado a projeto: mantém
+      AssetRepository.softDelete(userId, assetId);
+      const stillUsed = AssetRepository.listForUser(userId, { limit: 100 }).items.some(
+        (item) => item.assetId !== assetId && item.filename === asset.filename,
+      );
+      if (!stillUsed) await removeRelative(asset.filename);
+    }
     return { generationId, deleted: true };
   }
 }
