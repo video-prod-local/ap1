@@ -72,4 +72,8 @@ export default class AssetController {
     const result = await AssetService.remove(LOCAL_USER_ID, String(req.params['assetId'] ?? ''));
     return sendSuccess(res, result);
   }
+
+  static upscale(req: Request, res: Response) {
+    return sendSuccess(res, AssetService.upscale(LOCAL_USER_ID, String(req.params['assetId'] ?? ''), req.body), 202);
+  }
 }

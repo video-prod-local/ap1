@@ -9,5 +9,6 @@ router.get('/:editorProjectId', EditorController.getOne);
 router.patch('/:editorProjectId', EditorController.update);
 router.delete('/:editorProjectId', EditorController.remove);
 router.post('/:editorProjectId/export', EditorController.exportVideo);
+router.post('/:editorProjectId/frame', EditorController.frame);
 
 export default router;

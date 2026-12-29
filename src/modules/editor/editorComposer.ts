@@ -142,12 +142,19 @@ export async function composeEditorVideo(options: ComposeEditorOptions): Promise
       args.push('-ss', fmt(Math.max(0, clip.trimStartSec)), '-t', fmt(sourceDuration), '-i', absolute);
     }
     const label = `v${videoLabels.length}`;
+    // Transição 'fade': fade-in/out de 0,3 s no canal alpha (sobre clipes
+    // sobrepostos na mesma trilha, o clipe que entra some gradualmente sobre o
+    // anterior — funciona como cross-dissolve).
+    const fadeDuration = Math.min(0.3, duration / 2);
     const chain = [
       `[${inputIndex}:v]scale=${width}:${height}:force_original_aspect_ratio=decrease`,
       `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2:color=black`,
       'setsar=1',
       `fps=${fps}`,
       clip.kind === 'video' && speed !== 1 ? `setpts=(PTS-STARTPTS)/${speed}` : 'setpts=PTS-STARTPTS',
+      ...(clip.transition === 'fade'
+        ? ['format=rgba', `fade=t=in:st=0:d=${fmt(fadeDuration)}:alpha=1`, `fade=t=out:st=${fmt(Math.max(0, duration - fadeDuration))}:d=${fmt(fadeDuration)}:alpha=1`]
+        : []),
       `setpts=PTS+${fmt(start)}/TB[${label}]`,
     ];
     filters.push(chain.join(','));

@@ -26,6 +26,10 @@ export type EditorFontSize = (typeof EDITOR_FONT_SIZES)[number];
 export const EDITOR_TEXT_POSITIONS = ['top', 'center', 'bottom'] as const;
 export type EditorTextPosition = (typeof EDITOR_TEXT_POSITIONS)[number];
 
+/** Transição de entrada/saída do clipe de vídeo/imagem: corte seco ou fade (0,3 s com alpha). */
+export const EDITOR_TRANSITIONS = ['none', 'fade'] as const;
+export type EditorTransition = (typeof EDITOR_TRANSITIONS)[number];
+
 export interface EditorClip {
   clipId: string;
   track: EditorTrack;
@@ -46,6 +50,8 @@ export interface EditorClip {
   text: string;
   fontSize: EditorFontSize;
   position: EditorTextPosition;
+  /** Transição do clipe de vídeo/imagem (clipes de texto/áudio usam sempre 'none'). */
+  transition: EditorTransition;
   name: string;
 }
 

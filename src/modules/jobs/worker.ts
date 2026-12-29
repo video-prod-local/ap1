@@ -5,6 +5,7 @@ import { runProjectJob } from '../projects/projectRunner.ts';
 import ProjectRepository from '../projects/projectRepository.ts';
 import { runModelInstallJob } from '../hub/installRunner.ts';
 import { runEditorExportJob } from '../editor/editorRunner.ts';
+import { runAssetUpscaleJob } from '../assets/upscaleRunner.ts';
 import JobRepository from './jobRepository.ts';
 import { syncOrphanGeneration } from './jobService.ts';
 import type { JobRecord } from '../../types/job.ts';
@@ -57,6 +58,10 @@ async function processJob(job: JobRecord): Promise<void> {
   }
   if (job.type === 'editor_export') {
     await runEditorExportJob(job);
+    return;
+  }
+  if (job.type === 'asset_upscale') {
+    await runAssetUpscaleJob(job);
     return;
   }
   const finishedAt = nowIso();

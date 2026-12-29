@@ -11,6 +11,7 @@ export const ASSET_KINDS = [
   'take_video',
   'take_audio',
   'export',
+  'upscaled',
 ] as const;
 export type AssetKind = (typeof ASSET_KINDS)[number];
 
@@ -24,6 +25,7 @@ export function assetMediaKind(kind: AssetKind, mime: string): AssetMediaKind | 
   if (kind === 'take_video' || kind === 'clip' || kind === 'motion' || kind === 'redraw' || kind === 'final' || kind === 'export') {
     return 'video';
   }
+  if (kind === 'upscaled') return mime.startsWith('video/') ? 'video' : 'image';
   if (kind === 'take_image' || kind === 'keyframe' || kind === 'reference' || kind === 'upload') {
     if (mime.startsWith('audio/')) return 'audio';
     return mime.startsWith('video/') ? 'video' : 'image';

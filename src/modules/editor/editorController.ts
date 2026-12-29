@@ -27,4 +27,8 @@ export default class EditorController {
   static exportVideo(req: Request, res: Response) {
     return sendSuccess(res, EditorService.export(LOCAL_USER_ID, String(req.params['editorProjectId'] ?? '')), 202);
   }
+
+  static async frame(req: Request, res: Response) {
+    return sendSuccess(res, await EditorService.frame(LOCAL_USER_ID, String(req.params['editorProjectId'] ?? ''), req.body), 201);
+  }
 }

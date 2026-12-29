@@ -124,7 +124,7 @@ test('editor: CRUD do projeto, validação dos clipes e timeline', async () => {
       name: 'Clipe final',
       clips: [
         { track: 'video', kind: 'video', assetId: video.assetId, startSec: 0, trimStartSec: 0, durationSec: 1, speed: 1, name: 'Clipe vermelho' },
-        { track: 'video', kind: 'image', assetId: image.assetId, startSec: 1, trimStartSec: 0, durationSec: 1, speed: 1 },
+        { track: 'video', kind: 'image', assetId: image.assetId, startSec: 1, trimStartSec: 0, durationSec: 1, speed: 1, transition: 'fade' },
         { track: 'text', kind: 'text', startSec: 0.25, durationSec: 1.5, text: 'Olá Editor', fontSize: 'large', position: 'bottom' },
         { track: 'audio', kind: 'audio', assetId: audio.assetId, startSec: 0, durationSec: 2, volume: 0.8 },
       ],
@@ -135,11 +135,17 @@ test('editor: CRUD do projeto, validação dos clipes e timeline', async () => {
   assert.equal(data.name, 'Clipe final');
   assert.equal(data.clips.length, 4);
   assert.ok(data.clips.every((clip: any) => typeof clip.clipId === 'string' && clip.clipId.length > 0));
+  const videoClip = data.clips.find((clip: any) => clip.kind === 'video');
+  const imageClip = data.clips.find((clip: any) => clip.kind === 'image');
+  assert.equal(videoClip.transition, 'none');
+  assert.equal(imageClip.transition, 'fade');
   const textClip = data.clips.find((clip: any) => clip.kind === 'text');
   assert.equal(textClip.text, 'Olá Editor');
   assert.equal(textClip.assetId, null);
   assert.equal(textClip.track, 'text');
   assert.equal(textClip.fontSize, 'large');
+  assert.equal(textClip.transition, 'none');
+  assert.equal(data.clips.find((clip: any) => clip.kind === 'audio').transition, 'none');
   assert.equal(data.durationSec, 2);
   assert.ok(data.assets[video.assetId]);
   assert.ok(data.assets[image.assetId]);
@@ -150,6 +156,15 @@ test('editor: CRUD do projeto, validação dos clipes e timeline', async () => {
   assert.equal(got.status, 200);
   assert.equal(got.body.data.clips.length, 4);
   assert.equal(got.body.data.exportAssetId, null);
+
+  // Frame de clipe de texto → 400; de imagem → devolve o próprio asset (sem copiar)
+  const textFrame = await postJson<any>(srv.baseUrl, `/api/v1/editor/${project.editorProjectId}/frame`, { clipId: textClip.clipId });
+  assert.equal(textFrame.status, 400);
+  const imageFrame = await postJson<any>(srv.baseUrl, `/api/v1/editor/${project.editorProjectId}/frame`, { clipId: imageClip.clipId });
+  assert.equal(imageFrame.status, 201, JSON.stringify(imageFrame.body));
+  assert.equal(imageFrame.body.data.assetId, image.assetId);
+  const missingClipFrame = await postJson<any>(srv.baseUrl, `/api/v1/editor/${project.editorProjectId}/frame`, { clipId: 'nao-existe' });
+  assert.equal(missingClipFrame.status, 404);
 
   // Exportar timeline vazia → 400
   const empty = await createEditor('Sem clipes');
@@ -175,13 +190,32 @@ test('editor: exportação via ffmpeg (job editor_export) gera MP4 na biblioteca
     body: JSON.stringify({
       clips: [
         { track: 'video', kind: 'video', assetId: video.assetId, startSec: 0, trimStartSec: 0, durationSec: 1, speed: 1 },
-        { track: 'video', kind: 'image', assetId: image.assetId, startSec: 1, trimStartSec: 0, durationSec: 1, speed: 1 },
+        { track: 'video', kind: 'image', assetId: image.assetId, startSec: 1, trimStartSec: 0, durationSec: 1, speed: 1, transition: 'fade' },
         { track: 'text', kind: 'text', startSec: 0.2, durationSec: 1.2, text: 'Título de teste', fontSize: 'medium', position: 'bottom' },
         { track: 'audio', kind: 'audio', assetId: audio.assetId, startSec: 0, durationSec: 2, volume: 0.7 },
       ],
     }),
   });
   assert.equal(patch.status, 200, JSON.stringify(patch.body));
+
+  // Frame de um clipe de vídeo (ffmpeg): vira asset `reference` PNG na biblioteca
+  const videoClip = (patch.body.data.clips as any[]).find((clip) => clip.kind === 'video');
+  const frameRes = await postJson<any>(srv.baseUrl, `/api/v1/editor/${project.editorProjectId}/frame`, { clipId: videoClip.clipId, timeSec: 0.3 });
+  assert.equal(frameRes.status, 201, JSON.stringify(frameRes.body));
+  const frameAsset = frameRes.body.data;
+  assert.equal(frameAsset.kind, 'reference');
+  assert.equal(frameAsset.mediaKind, 'image');
+  assert.equal(frameAsset.mime, 'image/png');
+  assert.equal(frameAsset.originalName, 'Exportação - frame.png');
+  assert.equal(frameAsset.meta.provider, 'ffmpeg');
+  assert.equal(frameAsset.meta.mode, 'editor_frame');
+  assert.equal(frameAsset.meta.params.editorProjectId, project.editorProjectId);
+  assert.equal(frameAsset.meta.params.clipId, videoClip.clipId);
+  const frameFile = await fetch(`${srv.baseUrl}${frameAsset.url}`);
+  assert.equal(frameFile.status, 200);
+  const frameBytes = new Uint8Array(await frameFile.arrayBuffer());
+  assert.equal(frameBytes[0], 0x89);
+  assert.equal(String.fromCharCode(...frameBytes.slice(1, 4)), 'PNG');
 
   const exportRes = await postJson<any>(srv.baseUrl, `/api/v1/editor/${project.editorProjectId}/export`, {});
   assert.equal(exportRes.status, 202, JSON.stringify(exportRes.body));

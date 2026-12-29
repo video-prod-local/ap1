@@ -1,12 +1,17 @@
 import { v4 as uuidv4 } from 'uuid';
+import { z } from 'zod';
 import { LOCAL_USER_ID } from '../../constants/localUser.ts';
 import { env } from '../../config/env.ts';
 import { ApiError } from '../../exceptions/ApiError.ts';
 import { detectMediaType } from '../../helpers/upload.ts';
 import { fileUrl, removeRelative, saveBuffer, uploadRelativePath } from '../../providers/storage/local.ts';
+import JobRepository from '../jobs/jobRepository.ts';
 import type { AssetRecord } from '../../types/asset.ts';
+import type { JobRecord } from '../../types/job.ts';
 import AssetRepository from './assetRepository.ts';
 import type { AssetListOptions } from './assetRepository.ts';
+
+const upscaleSchema = z.object({ factor: z.union([z.literal(2), z.literal(4)]).default(2) }).strict();
 
 // ============================================================================
 // AssetService — upload de referências (PNG/JPG/WEBP validados por assinatura),
@@ -106,6 +111,61 @@ export default class AssetService {
       await removeRelative(existing.filename);
     }
     return { assetId, deleted: true };
+  }
+
+  /** Ampliação (upscale 2×/4×) de imagem/vídeo via job `asset_upscale` (ffmpeg/lanczos). */
+  static upscale(userId: string, assetId: string, payload: unknown): { job: JobRecord; asset: AssetView } {
+    const parsed = upscaleSchema.safeParse(payload ?? {});
+    if (!parsed.success) {
+      throw ApiError.badRequest('Use factor 2 ou 4 para ampliar (upscale).', 'VALIDATION_ERROR', {
+        issues: parsed.error.issues.map((issue) => ({ path: issue.path.join('.'), message: issue.message })),
+      });
+    }
+    const asset = AssetRepository.getOneForUser(userId, assetId);
+    if (!asset) throw ApiError.notFound('Asset não encontrado.');
+    const view = toView(asset);
+    if (view.mediaKind === 'audio') {
+      throw ApiError.badRequest('Ampliação (upscale) só funciona para imagem ou vídeo.', 'UNSUPPORTED_MEDIA');
+    }
+    if (asset.mime === 'image/svg+xml') {
+      throw ApiError.badRequest('Imagens SVG (simuladas) não podem ser ampliadas — gere uma imagem real em PNG/JPG ou use o vídeo.', 'UNSUPPORTED_MEDIA');
+    }
+    const lockKey = `upscale:${assetId}`;
+    if (JobRepository.getActiveByLockKey(lockKey)) {
+      throw ApiError.conflict('Já existe uma ampliação em andamento para este asset.', 'CONFLICT');
+    }
+    const factor = parsed.data.factor;
+    const now = nowIso();
+    const job: JobRecord = {
+      jobId: uuidv4(),
+      userId,
+      projectId: null,
+      sceneId: null,
+      generationId: asset.generationId ?? null,
+      type: 'asset_upscale',
+      params: { assetId, factor },
+      status: 'queued',
+      progress: 0,
+      currentNodeId: null,
+      currentStep: 'Na fila',
+      logs: [{ at: now, level: 'info', message: `Ampliação ${factor}× enfileirada.` }],
+      result: null,
+      error: null,
+      attempts: 0,
+      maxAttempts: 1,
+      cancelRequested: false,
+      lockKey,
+      workerId: null,
+      heartbeatAt: null,
+      queuedAt: now,
+      startedAt: null,
+      finishedAt: null,
+      createdAt: now,
+      updatedAt: now,
+      version: 1,
+    };
+    JobRepository.create(job);
+    return { job, asset: view };
   }
 
   static getUserAssetsByIds(userId: string, assetIds: string[]): AssetView[] {

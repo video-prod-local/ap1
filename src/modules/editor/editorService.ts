@@ -1,9 +1,16 @@
+import { existsSync, mkdirSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
+import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
 import { ApiError } from '../../exceptions/ApiError.ts';
 import { assetMediaKind } from '../../enums/asset.ts';
+import { getFfmpegInfo, runFfmpeg } from '../../helpers/ffmpeg.ts';
+import { absolutePathOf, fileUrl, ingestFile, storageRoot } from '../../providers/storage/local.ts';
 import AssetRepository from '../assets/assetRepository.ts';
 import AssetService from '../assets/assetService.ts';
+import type { AssetView } from '../assets/assetService.ts';
+import type { AssetMeta, AssetRecord } from '../../types/asset.ts';
 import JobRepository from '../jobs/jobRepository.ts';
 import EditorRepository from './editorRepository.ts';
 import { editorTimelineDuration } from './editorComposer.ts';
@@ -14,6 +21,7 @@ import {
   EDITOR_RESOLUTIONS,
   EDITOR_TEXT_POSITIONS,
   EDITOR_TRACKS,
+  EDITOR_TRANSITIONS,
 } from '../../types/editor.ts';
 import type { EditorClip, EditorProjectRecord, EditorProjectView } from '../../types/editor.ts';
 import type { JobRecord } from '../../types/job.ts';
@@ -47,6 +55,7 @@ const clipSchema = z
     text: z.string().max(200).optional(),
     fontSize: z.enum(EDITOR_FONT_SIZES).optional(),
     position: z.enum(EDITOR_TEXT_POSITIONS).optional(),
+    transition: z.enum(EDITOR_TRANSITIONS).optional(),
     name: z.string().max(80).optional(),
   })
   .strict();
@@ -58,6 +67,13 @@ const updateSchema = z
     resolution: z.enum(EDITOR_RESOLUTIONS).optional(),
     fps: z.union([z.literal(24), z.literal(30)]).optional(),
     clips: z.array(clipSchema).max(40, 'A timeline aceita no máximo 40 clipes.').optional(),
+  })
+  .strict();
+
+const frameSchema = z
+  .object({
+    clipId: z.string().trim().min(1).max(60),
+    timeSec: z.number().min(0).max(600).optional(),
   })
   .strict();
 
@@ -88,6 +104,7 @@ function normalizeClips(userId: string, rawClips: z.infer<typeof clipSchema>[]):
       speed: raw.speed ?? 1,
       fontSize: raw.fontSize ?? 'medium',
       position: raw.position ?? 'bottom',
+      transition: raw.transition ?? 'none',
     } as const;
     if (raw.track === 'text' || raw.kind === 'text') {
       if (raw.kind !== 'text' || raw.track !== 'text') {
@@ -105,6 +122,7 @@ function normalizeClips(userId: string, rawClips: z.infer<typeof clipSchema>[]):
         kind: 'text',
         assetId: null,
         text: raw.text.trim(),
+        transition: 'none',
         name: raw.name?.trim() || raw.text.trim().slice(0, 40),
       });
       continue;
@@ -133,6 +151,7 @@ function normalizeClips(userId: string, rawClips: z.infer<typeof clipSchema>[]):
       kind: raw.kind,
       assetId,
       text: '',
+      transition: raw.track === 'video' ? (raw.transition ?? 'none') : 'none',
       name: raw.name?.trim() || asset.originalName || asset.meta.modelId || (raw.kind === 'image' ? 'Imagem' : raw.kind === 'video' ? 'Vídeo' : 'Áudio'),
     });
   }
@@ -261,5 +280,91 @@ export default class EditorService {
   /** Atualiza o asset exportado do projeto (usado pelo runner do job). */
   static setExportAsset(editorProjectId: string, assetId: string): EditorProjectRecord | null {
     return EditorRepository.update(editorProjectId, { exportAssetId: assetId });
+  }
+
+  /**
+   * Extrai um frame (PNG) de um clipe de vídeo da timeline e o salva como asset
+   * `reference` na biblioteca — pronto para "Usar como referência" no Gerador
+   * (o clipe de imagem devolve o próprio asset, sem copiar).
+   */
+  static async frame(userId: string, editorProjectId: string, payload: unknown): Promise<AssetView> {
+    const project = EditorService.mustGet(userId, editorProjectId);
+    const input = parseOrThrow(frameSchema, payload, 'Informe clipId (e timeSec opcional) para extrair o frame.');
+    const clip = project.clips.find((item) => item.clipId === input.clipId);
+    if (!clip) throw ApiError.notFound('Clipe não encontrado neste projeto do Editor.', 'NOT_FOUND');
+    if (clip.kind === 'text' || clip.kind === 'audio' || !clip.assetId) {
+      throw ApiError.badRequest('Só clipes de vídeo ou imagem podem gerar um frame para o Gerador.', 'VALIDATION_ERROR', { clipId: clip.clipId });
+    }
+    const asset = AssetRepository.getOneForUser(userId, clip.assetId);
+    if (!asset) throw ApiError.notFound('O asset deste clipe não está mais disponível na biblioteca.', 'NOT_FOUND');
+    if (clip.kind === 'image') {
+      return AssetService.getOne(userId, asset.assetId);
+    }
+
+    const ffmpeg = getFfmpegInfo();
+    if (!ffmpeg.available) {
+      throw new ApiError(
+        503,
+        'FFMPEG_UNAVAILABLE',
+        'O ffmpeg não foi encontrado — ele é necessário para extrair o frame do vídeo. Instale o ffmpeg ou ajuste FFMPEG_PATH no .env.',
+      );
+    }
+    const absolute = absolutePathOf(asset.filename);
+    if (!existsSync(absolute)) throw ApiError.notFound('O arquivo do vídeo não foi encontrado no storage.');
+
+    const speed = Number.isFinite(clip.speed) ? Math.min(2, Math.max(0.5, clip.speed)) : 1;
+    const clipSourceDuration = Math.max(0.05, clip.durationSec * speed);
+    const offsetInClip = input.timeSec ?? Math.min(0.5, clipSourceDuration / 2);
+    const time = Math.max(0, Math.min(clip.trimStartSec + clipSourceDuration - 0.05, clip.trimStartSec + offsetInClip));
+
+    const tmpDir = path.join(storageRoot(), 'tmp', 'frames', uuidv4());
+    mkdirSync(tmpDir, { recursive: true });
+    const framePath = path.join(tmpDir, 'frame.png');
+    try {
+      let result;
+      try {
+        result = await runFfmpeg(['-y', '-hide_banner', '-loglevel', 'error', '-ss', time.toFixed(3), '-i', absolute, '-frames:v', '1', framePath], { timeoutMs: 30_000 });
+      } catch (error) {
+        throw new ApiError(503, 'FFMPEG_UNAVAILABLE', `Não foi possível executar o ffmpeg: ${error instanceof Error ? error.message : 'erro'}.`);
+      }
+      if (result.code !== 0 || !existsSync(framePath)) {
+        const tail = result.stderr.trim().split(/\r?\n/).slice(-2).join(' | ');
+        throw new ApiError(500, 'ENGINE_UNAVAILABLE', `O ffmpeg não conseguiu extrair o frame do vídeo.${tail ? ` Detalhe: ${tail}` : ''}`);
+      }
+      const frameAssetId = uuidv4();
+      const relative = `assets/local/editors/${project.editorProjectId}/${frameAssetId}.png`;
+      const { bytes } = await ingestFile(framePath, relative);
+      const now = nowIso();
+      const meta: AssetMeta = {
+        mock: false,
+        provider: 'ffmpeg',
+        modelId: 'editor',
+        mode: 'editor_frame',
+        prompt: `Frame de ${project.name}`,
+        params: { editorProjectId: project.editorProjectId, clipId: clip.clipId, timeSec: Math.round(time * 1000) / 1000 },
+      };
+      const record: AssetRecord = {
+        assetId: frameAssetId,
+        userId,
+        projectId: null,
+        sceneId: null,
+        generationId: null,
+        kind: 'reference',
+        filename: relative,
+        originalName: `${project.name} - frame.png`,
+        mime: 'image/png',
+        bytes,
+        url: fileUrl(relative),
+        meta,
+        createdAt: now,
+        updatedAt: now,
+        deletedAt: null,
+        version: 1,
+      };
+      AssetRepository.create(record);
+      return AssetService.getOne(userId, frameAssetId);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 }
