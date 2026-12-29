@@ -111,7 +111,8 @@ export default class GenerationService {
     const prompt = (input.prompt ?? '').trim();
     const maxChars = plan.model.prompt.maxChars;
     if (isPromptRequired(plan.mode) && !prompt) {
-      throw ApiError.badRequest('Descreva a cena no prompt para gerar.', 'VALIDATION_ERROR', { field: 'prompt' });
+      const message = plan.model.kind === 'audio' ? 'Digite o texto da narração para gerar o áudio.' : 'Descreva a cena no prompt para gerar.';
+      throw ApiError.badRequest(message, 'VALIDATION_ERROR', { field: 'prompt' });
     }
     if (prompt.length > maxChars) {
       throw ApiError.badRequest(`O prompt tem ${prompt.length} caracteres — o máximo deste modelo é ${maxChars}.`, 'VALIDATION_ERROR', {
@@ -155,7 +156,7 @@ export default class GenerationService {
         throw ApiError.notFound('Mídia de referência não encontrada.', 'NOT_FOUND');
       }
       const mediaKind = assetMediaKind(asset.kind, asset.mime);
-      if (!mediaKind || !slot.kinds.includes(mediaKind)) {
+      if (!mediaKind || mediaKind === 'audio' || !slot.kinds.includes(mediaKind)) {
         throw ApiError.badRequest(
           `A mídia "${slot.label}" precisa ser do tipo ${slot.kinds.join(' ou ')}.`,
           'UNSUPPORTED_MEDIA',

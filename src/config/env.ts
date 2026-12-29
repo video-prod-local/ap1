@@ -43,6 +43,8 @@ const envSchema = z.object({
   // Runtime local (processo Python filho controlado pela API; sem ComfyUI, sem serviços externos)
   RUNTIME_PYTHON: z.string().default('python'),
   RUNTIME_SCRIPT: z.string().default('runtime/estudio_runtime.py'),
+  // Runtime de áudio (narração TTS — Piper ONNX em CPU; roda por take).
+  RUNTIME_AUDIO_SCRIPT: z.string().default('runtime/estudio_audio.py'),
   RUNTIME_LIBS_DIR: z.string().default('runtime/pylibs'),
   RUNTIME_DEVICE: z.enum(['auto', 'dml', 'cpu']).default('auto'),
   RUNTIME_TIMEOUT_MS: z.coerce.number().int().positive().default(1800000),
@@ -52,6 +54,11 @@ const envSchema = z.object({
   RUNTIME_CONTEXT_TOKENS: z.coerce.number().int().min(256).max(32768).default(2048),
   // Diagnóstico: força um tier de memória (vazio = automático LM Studio-like).
   RUNTIME_FORCE_TIER: z.enum(['', 'gpu_full', 'gpu_partial', 'gpu_blocks', 'ram']).default(''),
+  // Modelos carregados (estilo LM Studio): mantém o pipeline na memória entre takes
+  // (processo servidor por modelo; vários modelos ao mesmo tempo se couberem).
+  RUNTIME_POOL_ENABLED: boolEnv(true),
+  // Descarrega modelo ocioso após este tempo (ms; 0 = nunca descarregar sozinho).
+  RUNTIME_IDLE_UNLOAD_MS: z.coerce.number().int().min(0).default(900000),
 
   // Gerador Guiado / uploads / fila
   MOCK_STEP_MS: z.coerce.number().int().min(0).max(60000).default(600),

@@ -9,13 +9,13 @@ import type { GenerationKind } from '../../enums/generation.ts';
 function parseKind(value: unknown): GenerationKind | undefined {
   if (value === undefined || value === null || value === '') return undefined;
   if (typeof value === 'string' && (GENERATION_KINDS as readonly string[]).includes(value)) return value as GenerationKind;
-  throw ApiError.badRequest(`Tipo inválido: "${String(value)}". Use "video" ou "image".`);
+  throw ApiError.badRequest(`Tipo inválido: "${String(value)}". Use "video", "image" ou "audio".`);
 }
 
 function parsePlanPayload(body: unknown): CatalogPlanPayload {
   const data = (body ?? {}) as Record<string, unknown>;
   const kind = parseKind(data['kind']);
-  if (!kind) throw ApiError.badRequest('Informe o tipo (kind): "video" ou "image".');
+  if (!kind) throw ApiError.badRequest('Informe o tipo (kind): "video", "image" ou "audio".');
   const modelId = typeof data['modelId'] === 'string' ? data['modelId'].trim() : '';
   if (!modelId) throw ApiError.badRequest('Informe o modelo (modelId).');
 
@@ -39,6 +39,7 @@ function parsePlanPayload(body: unknown): CatalogPlanPayload {
     mode: typeof data['mode'] === 'string' && data['mode'].trim() ? data['mode'].trim() : undefined,
     params,
     media,
+    prompt: typeof data['prompt'] === 'string' ? data['prompt'] : undefined,
   };
 }
 

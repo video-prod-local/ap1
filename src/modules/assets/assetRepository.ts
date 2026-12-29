@@ -7,9 +7,11 @@ import type { AssetRecord } from '../../types/asset.ts';
 
 const COLLECTION = 'assets';
 
+export type AssetTypeFilter = 'image' | 'video' | 'audio';
+
 export interface AssetListOptions {
   kind?: string | undefined;
-  type?: 'image' | 'video' | undefined;
+  type?: AssetTypeFilter | undefined;
   limit?: number | undefined;
   cursor?: string | undefined;
 }
@@ -18,9 +20,12 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
-function matchesType(asset: AssetRecord, type: 'image' | 'video'): boolean {
-  if (type === 'video') return asset.mime.startsWith('video/') || asset.kind === 'take_video';
-  return !(asset.mime.startsWith('video/') || asset.kind === 'take_video');
+function matchesType(asset: AssetRecord, type: AssetTypeFilter): boolean {
+  const isVideo = asset.mime.startsWith('video/') || asset.kind === 'take_video';
+  const isAudio = asset.mime.startsWith('audio/') || asset.kind === 'take_audio' || asset.kind === 'audio';
+  if (type === 'video') return isVideo;
+  if (type === 'audio') return isAudio;
+  return !isVideo && !isAudio;
 }
 
 export default class AssetRepository {

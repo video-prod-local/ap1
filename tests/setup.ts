@@ -8,6 +8,10 @@ process.env['ENVIRONMENT'] = 'test';
 process.env['DATA_FILE'] = ':memory:';
 process.env['STORAGE_DIR'] = path.join(os.tmpdir(), 'estudio-local-tests', String(process.pid));
 process.env['ENGINE_MODE'] = 'mock';
+// Por padrão os testes usam o caminho de job único (runtime fake por arquivo);
+// os testes do pool de modelos carregados ligam RUNTIME_POOL_ENABLED explicitamente.
+process.env['RUNTIME_POOL_ENABLED'] = 'false';
+process.env['RUNTIME_IDLE_UNLOAD_MS'] = '0';
 process.env['MOCK_STEP_MS'] = '5';
 process.env['WORKER_ENABLED'] = 'false';
 process.env['WORKER_POLL_MS'] = '50';

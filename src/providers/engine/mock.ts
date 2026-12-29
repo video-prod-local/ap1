@@ -231,7 +231,90 @@ export class MockProvider implements EngineProvider {
 
   async run(input: EngineRunInput, ctx: ProviderCtx): Promise<EngineOutput> {
     if (input.kind === 'image') return this.runImage(input, ctx);
+    if (input.kind === 'audio') return this.runAudio(input, ctx);
     return this.runVideo(input, ctx);
+  }
+
+  /** Áudio simulado: WAV PCM 16-bit mono com bipes de "fala" (não precisa de ffmpeg). */
+  private async runAudio(input: EngineRunInput, ctx: ProviderCtx): Promise<EngineOutput> {
+    const delay = env.MOCK_STEP_MS;
+    const text = input.prompt.trim();
+    const sampleRate = 22050;
+    const durationSec = Math.max(1.5, Math.min(12, Math.round((1.2 + text.length * 0.035) * 10) / 10));
+    const totalSamples = Math.floor(durationSec * sampleRate);
+    const voice = typeof input.params['voice'] === 'string' ? input.params['voice'] : 'faber';
+    const emotion = typeof input.params['emotion'] === 'string' ? input.params['emotion'] : 'neutro';
+    const speed = typeof input.params['speed'] === 'number' ? input.params['speed'] : 1;
+
+    ctx.onProgress({ percent: 4, estimated: true, stage: 'preparing', message: 'Preparando a narração simulada…' });
+    await pause(delay, ctx);
+    ctx.onProgress({ percent: 10, estimated: true, stage: 'loading', message: 'Carregando a voz simulada…' });
+    await pause(delay, ctx);
+
+    const ticks = 6;
+    for (let i = 1; i <= ticks; i++) {
+      const percent = clampPercent(12 + (i / ticks) * 72);
+      ctx.onProgress({
+        percent,
+        estimated: true,
+        stage: 'sampling',
+        message: `Sintetizando narração simulada (${i}/${ticks})…`,
+      });
+      await pause(delay, ctx);
+    }
+
+    // Onda "falada" simulada: tons alternados por sílaba com envelope suave (marcada como Simulado no meta).
+    const voicePitch = { faber: 180, cadu: 210, jeff: 150, edresson: 195, tugao: 170, simulada: 190 }[voice] ?? 190;
+    const emotionPitch = { neutro: 1, alegre: 1.08, empolgado: 1.15, serio: 0.94, triste: 0.88, calmo: 0.92, suspense: 0.9, sussurro: 0.95 }[emotion] ?? 1;
+    const baseFreq = voicePitch * emotionPitch;
+    const bytesPerSample = 2;
+    const dataSize = totalSamples * bytesPerSample;
+    const buffer = Buffer.alloc(44 + dataSize);
+    buffer.write('RIFF', 0);
+    buffer.writeUInt32LE(36 + dataSize, 4);
+    buffer.write('WAVE', 8);
+    buffer.write('fmt ', 12);
+    buffer.writeUInt32LE(16, 16);
+    buffer.writeUInt16LE(1, 20);
+    buffer.writeUInt16LE(1, 22);
+    buffer.writeUInt32LE(sampleRate, 24);
+    buffer.writeUInt32LE(sampleRate * bytesPerSample, 28);
+    buffer.writeUInt16LE(bytesPerSample, 32);
+    buffer.writeUInt16LE(16, 34);
+    buffer.write('data', 36);
+    buffer.writeUInt32LE(dataSize, 40);
+    const syllableSamples = Math.max(1, Math.floor((sampleRate * 0.19) / Math.max(0.5, speed)));
+    const gapSamples = Math.floor(syllableSamples * 0.22);
+    for (let i = 0; i < totalSamples; i++) {
+      const period = syllableSamples + gapSamples;
+      const inSyllable = i % period;
+      let sample = 0;
+      if (inSyllable < syllableSamples) {
+        const t = i / sampleRate;
+        const syllableIndex = Math.floor(i / period);
+        const freq = baseFreq * (1 + ((syllableIndex * 37) % 5 - 2) * 0.05);
+        const env = Math.sin((Math.PI * inSyllable) / syllableSamples);
+        sample = Math.sin(2 * Math.PI * freq * t) * env * 0.28;
+      }
+      buffer.writeInt16LE(Math.round(sample * 32767), 44 + i * 2);
+    }
+
+    const outputPath = path.join(input.workDir, 'output.wav');
+    await writeFile(outputPath, buffer);
+    ctx.onProgress({ percent: 94, estimated: true, stage: 'saving', message: 'Salvando o áudio simulado…' });
+    const files: EngineOutputFile[] = [{ path: outputPath, mime: 'audio/wav', kind: 'audio', ext: 'wav', durationSec }];
+    return {
+      files,
+      meta: {
+        mock: true,
+        durationSec,
+        sampleRate,
+        voice,
+        emotion,
+        speed,
+        simulatedVoice: true,
+      },
+    };
   }
 
   private async runImage(input: EngineRunInput, ctx: ProviderCtx): Promise<EngineOutput> {

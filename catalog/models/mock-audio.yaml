@@ -1,0 +1,104 @@
+# Narração simulada (sem voz real): gera um WAV de bipes marcado "Simulado".
+# Serve de rascunho no modo mock e como fallback no modo local.
+id: mock-audio
+name: Narração simulada
+kind: audio
+status: active
+licenseTier: open_permissive
+minVramGb: 0
+tags: [mock, audio, simulacao, rascunho]
+recommended: false
+specialties: ["Simulação", "Teste de interface"]
+recommendation: >
+  Áudio de teste (bipes) para experimentar o fluxo de narração sem instalar
+  nenhuma voz. Não serve para entrega final.
+speed: fast
+description: >
+  Modelo simulado de narração: gera um WAV de bipes com duração proporcional ao
+  texto. Tudo marcado “Simulado”; use o Narrador PT-BR (Piper) para voz real.
+prompt:
+  maxChars: 5000
+  supportsNegative: false
+defaultMode: t2a
+
+params:
+  - name: voice
+    label: Voz
+    type: enum
+    options: ["simulada"]
+    labels:
+      simulada: "Simulada (bipes)"
+    default: simulada
+  - name: emotion
+    label: Emoção
+    type: enum
+    options: ["neutro", "alegre", "empolgado", "serio", "triste", "calmo", "suspense", "sussurro"]
+    labels:
+      neutro: "Neutro"
+      alegre: "Alegre"
+      empolgado: "Empolgado"
+      serio: "Sério"
+      triste: "Triste"
+      calmo: "Calmo"
+      suspense: "Suspense"
+      sussurro: "Sussurro"
+    default: neutro
+  - name: emotionIntensity
+    label: Intensidade da emoção
+    type: float
+    min: 0.3
+    max: 1
+    step: 0.1
+    default: 0.7
+    ui: slider
+  - name: speed
+    label: Velocidade
+    type: float
+    min: 0.6
+    max: 1.6
+    step: 0.05
+    default: 1.0
+    unit: "×"
+    ui: slider
+  - name: pitch
+    label: Tom
+    type: float
+    min: -6
+    max: 6
+    step: 0.5
+    default: 0
+    unit: semitons
+    ui: slider
+    group: advanced
+  - name: volume
+    label: Volume
+    type: float
+    min: -12
+    max: 12
+    step: 1
+    default: 0
+    unit: dB
+    ui: slider
+    group: advanced
+  - name: sentencePauseMs
+    label: Pausa entre frases
+    type: int
+    min: 0
+    max: 1500
+    step: 50
+    default: 350
+    unit: ms
+    ui: slider
+    group: advanced
+
+modes:
+  - id: t2a
+    label: Texto para narração
+    media: []
+
+routes:
+  - provider: mock
+    modes:
+      t2a: { task: tts }
+    eta: "2 + 0.02 * textChars"
+    timeoutSec: 120

@@ -12,7 +12,7 @@ import { z } from 'zod';
 export const paramTypeSchema = z.enum(['enum', 'int', 'float', 'bool', 'seed', 'text']);
 export const paramUiSchema = z.enum(['aspect', 'segmented', 'slider', 'switch', 'seed', 'default']);
 export const paramGroupSchema = z.enum(['basic', 'advanced']);
-export const modelKindSchema = z.enum(['video', 'image']);
+export const modelKindSchema = z.enum(['video', 'image', 'audio']);
 export const modelStatusSchema = z.enum(['active', 'preview', 'disabled']);
 export const licenseTierSchema = z.enum(['open_permissive', 'open_restricted', 'non_commercial']);
 export const providerNameSchema = z.enum(['mock', 'local']);
@@ -60,7 +60,7 @@ export const routeSpecSchema = z.strictObject({
 
 /** Pipeline que o NOSSO runtime local executa (Python filho). */
 export const runtimeSpecSchema = z.strictObject({
-  pipeline: z.enum(['sd15', 'sd15-lcm', 'sdxl', 'sd-turbo', 'animatediff']).default('sd15'),
+  pipeline: z.enum(['sd15', 'sd15-lcm', 'sdxl', 'sd-turbo', 'animatediff', 'piper']).default('sd15'),
   precision: z.enum(['fp16', 'fp32']).default('fp16'),
 });
 
@@ -91,6 +91,14 @@ export const modelSpecSchema = z.strictObject({
   minVramGb: z.number().nonnegative().default(0),
   tags: z.array(z.string()).default([]),
   description: z.string().default(''),
+  /** Recomendado para começar (explorador de modelos / Hub). */
+  recommended: z.boolean().default(false),
+  /** Especialidades legíveis (ex.: "Fotorrealismo", "Retratos", "Rascunhos"). */
+  specialties: z.array(z.string()).default([]),
+  /** Recomendação curta: para que serve e quando escolher este modelo. */
+  recommendation: z.string().default(''),
+  /** Velocidade relativa percebida (para o explorador). */
+  speed: z.enum(['fast', 'medium', 'slow']).optional(),
   prompt: z
     .strictObject({
       maxChars: z.number().int().positive().default(2000),

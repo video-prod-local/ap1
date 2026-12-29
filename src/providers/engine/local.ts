@@ -4,34 +4,40 @@ import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { env } from '../../config/env.ts';
 import { ApiError } from '../../exceptions/ApiError.ts';
-import { modelsRoot, runtimeLibsAbsolute, runtimeScriptAbsolute } from '../../helpers/paths.ts';
+import type { ApiErrorCode } from '../../exceptions/ApiError.ts';
+import { modelsRoot, runtimeAudioScriptAbsolute, runtimeLibsAbsolute, runtimeScriptAbsolute } from '../../helpers/paths.ts';
+import { runtimePool } from './runtimePool.ts';
 import type { EngineOutput, EngineOutputFile, EngineProvider, EngineRunInput, ProviderCtx } from './types.ts';
 import { RunCancelledError } from './types.ts';
 
 // ============================================================================
-// LocalProvider — executa a inferência no NOSSO runtime local: um processo
-// Python filho (API/runtime/estudio_runtime.py) com torch/diffusers, usando
-// DirectML (GPU AMD/Intel/NVIDIA no Windows) ou CPU. Sem ComfyUI e sem
-// serviços externos: os pesos vêm do Hub (MODELS_DIR/<modelId>) uma única vez.
+// LocalProvider — executa a inferência no NOSSO runtime local (processos
+// Python filhos), sem ComfyUI e sem serviços externos:
+//   • imagem: runtime/estudio_runtime.py (torch/diffusers + DirectML/CPU).
+//     Com RUNTIME_POOL_ENABLED=true usa o RuntimePool (modelos carregados,
+//     estilo LM Studio — pipeline residente na memória, vários modelos).
+//   • áudio (narração TTS): runtime/estudio_audio.py (Piper ONNX em CPU).
+//     Cada narração carrega só a voz (~60 MB, ~1,5 s), então roda direto.
 //
 // Protocolo com o filho: JSON por linha no stdout
 //   {"type":"progress","percent":0..100,"message":"..."}
 //   {"type":"log","message":"..."}
-//   {"type":"result","files":[{path,mime,kind,width,height}],"meta":{...}}
+//   {"type":"result","files":[{path,mime,kind,width?,height?,durationSec?,sampleRate?}],"meta":{...}}
 //   {"type":"error","code":"...","message":"..."}
 // ============================================================================
 
 interface RuntimeFile {
   path: string;
   mime: string;
-  kind: 'image' | 'video';
+  kind: 'image' | 'video' | 'audio';
   width?: number;
   height?: number;
   durationSec?: number;
   fps?: number;
+  sampleRate?: number;
 }
 
-interface RuntimeEvent {
+export interface RuntimeEvent {
   type: string;
   percent?: number;
   message?: string;
@@ -45,13 +51,25 @@ function extFromMime(mime: string): string {
   if (mime === 'image/jpeg') return 'jpg';
   if (mime === 'image/webp') return 'webp';
   if (mime === 'video/mp4') return 'mp4';
+  if (mime === 'audio/wav' || mime === 'audio/x-wav' || mime === 'audio/wave') return 'wav';
+  if (mime === 'audio/mpeg') return 'mp3';
+  if (mime === 'audio/ogg') return 'ogg';
   return 'bin';
 }
+
+const RUNTIME_ERROR_CODES: Record<string, { status: number; code: ApiErrorCode }> = {
+  MODEL_UNAVAILABLE: { status: 409, code: 'MODEL_UNAVAILABLE' },
+  VALIDATION_ERROR: { status: 400, code: 'VALIDATION_ERROR' },
+  PIPELINE_UNSUPPORTED: { status: 409, code: 'PIPELINE_UNSUPPORTED' },
+};
 
 export class LocalProvider implements EngineProvider {
   readonly name = 'local' as const;
 
   async run(input: EngineRunInput, ctx: ProviderCtx): Promise<EngineOutput> {
+    if (input.kind === 'audio') {
+      return this.runAudio(input, ctx);
+    }
     if (input.kind !== 'image') {
       throw new ApiError(
         503,
@@ -68,6 +86,13 @@ export class LocalProvider implements EngineProvider {
       throw new ApiError(409, 'MODEL_UNAVAILABLE', `Os arquivos do modelo "${input.model.name}" não foram encontrados em ${modelDir}. Instale pelo Hub de modelos.`);
     }
 
+    // Modelos carregados (estilo LM Studio): reutiliza o pipeline já na memória
+    // (ou carrega sob demanda); vários modelos podem ficar carregados ao mesmo tempo.
+    if (env.RUNTIME_POOL_ENABLED) {
+      return runtimePool.generate(input, ctx);
+    }
+
+    // Caminho legado (job único por take) — usado em testes e como fallback.
     const task = input.mode === 'i2i' ? 'img2img' : 'txt2img';
     const startMedia = input.media.find((item) => item.role === 'start_image');
     const params = input.params;
@@ -94,12 +119,66 @@ export class LocalProvider implements EngineProvider {
       contextFile: input.contextFile ?? null,
       contextTokens: typeof contextTokensRaw === 'number' && Number.isFinite(contextTokensRaw) ? contextTokensRaw : env.RUNTIME_CONTEXT_TOKENS,
     };
-    const jobFile = path.join(input.workDir, 'runtime-job.json');
+    return this.runPythonJob({
+      scriptPath: runtimeScriptAbsolute(),
+      scriptLabel: 'RUNTIME_SCRIPT',
+      jobFileName: 'runtime-job.json',
+      jobPayload,
+      input,
+      ctx,
+      metaBase: { runtime: runtime.pipeline, precision: runtime.precision },
+    });
+  }
+
+  private async runAudio(input: EngineRunInput, ctx: ProviderCtx): Promise<EngineOutput> {
+    const runtime = input.model.runtime;
+    if (!runtime || runtime.pipeline !== 'piper') {
+      throw new ApiError(503, 'ENGINE_UNAVAILABLE', `O modelo de áudio "${input.model.name}" não declara o pipeline "piper" no catálogo.`);
+    }
+    const modelDir = path.join(modelsRoot(), input.model.id);
+    if (!existsSync(modelDir)) {
+      throw new ApiError(409, 'MODEL_UNAVAILABLE', `Os arquivos do modelo "${input.model.name}" não foram encontrados em ${modelDir}. Instale pelo Hub de modelos.`);
+    }
+    const params = input.params;
+    const jobPayload = {
+      modelDir,
+      outputDir: input.workDir,
+      text: input.prompt,
+      voice: typeof params['voice'] === 'string' ? params['voice'] : 'faber',
+      emotion: typeof params['emotion'] === 'string' ? params['emotion'] : 'neutro',
+      emotionIntensity: typeof params['emotionIntensity'] === 'number' ? params['emotionIntensity'] : 0.7,
+      speed: typeof params['speed'] === 'number' ? params['speed'] : 1.0,
+      pitch: typeof params['pitch'] === 'number' ? params['pitch'] : 0,
+      volume: typeof params['volume'] === 'number' ? params['volume'] : 0,
+      sentencePauseMs: typeof params['sentencePauseMs'] === 'number' ? params['sentencePauseMs'] : 350,
+    };
+    return this.runPythonJob({
+      scriptPath: runtimeAudioScriptAbsolute(),
+      scriptLabel: 'RUNTIME_AUDIO_SCRIPT',
+      jobFileName: 'audio-job.json',
+      jobPayload,
+      input,
+      ctx,
+      metaBase: { runtime: 'piper', precision: 'fp16' },
+    });
+  }
+
+  /** Executa um script do runtime local com job em arquivo e lê eventos JSON por linha. */
+  private async runPythonJob(args: {
+    scriptPath: string;
+    scriptLabel: string;
+    jobFileName: string;
+    jobPayload: Record<string, unknown>;
+    input: EngineRunInput;
+    ctx: ProviderCtx;
+    metaBase: Record<string, unknown>;
+  }): Promise<EngineOutput> {
+    const { scriptPath, scriptLabel, jobFileName, jobPayload, input, ctx, metaBase } = args;
+    const jobFile = path.join(input.workDir, jobFileName);
     await writeFile(jobFile, JSON.stringify(jobPayload, null, 2), 'utf-8');
 
-    const script = runtimeScriptAbsolute();
-    if (!existsSync(script)) {
-      throw new ApiError(503, 'ENGINE_UNAVAILABLE', `Script do runtime local não encontrado em ${script}. Verifique RUNTIME_SCRIPT no .env.`);
+    if (!existsSync(scriptPath)) {
+      throw new ApiError(503, 'ENGINE_UNAVAILABLE', `Script do runtime local não encontrado em ${scriptPath}. Verifique ${scriptLabel} no .env.`);
     }
     const libsDir = runtimeLibsAbsolute();
     const pythonPath = [existsSync(libsDir) ? libsDir : '', process.env['PYTHONPATH'] ?? ''].filter(Boolean).join(path.delimiter);
@@ -109,7 +188,7 @@ export class LocalProvider implements EngineProvider {
     const workDirPrefix = path.resolve(input.workDir) + path.sep;
 
     return await new Promise<EngineOutput>((resolve, reject) => {
-      const child = spawn(env.RUNTIME_PYTHON, ['-u', script, jobFile], {
+      const child = spawn(env.RUNTIME_PYTHON, ['-u', scriptPath, jobFile], {
         cwd: process.cwd(),
         windowsHide: true,
         env: {
@@ -227,13 +306,16 @@ export class LocalProvider implements EngineProvider {
           const isTimeout = runtimeError.code === 'PROVIDER_TIMEOUT';
           const isMemory =
             runtimeError.code === 'INSUFFICIENT_MEMORY' || /out of memory|memória|insufficient|alloc|vram/i.test(runtimeError.message);
-          fail(
-            new ApiError(
-              isTimeout ? 504 : 500,
-              isTimeout ? 'PROVIDER_TIMEOUT' : isMemory ? 'VRAM_INSUFFICIENT' : 'ENGINE_UNAVAILABLE',
-              runtimeError.message,
-            ),
-          );
+          const known = RUNTIME_ERROR_CODES[runtimeError.code];
+          if (isTimeout) {
+            fail(new ApiError(504, 'PROVIDER_TIMEOUT', runtimeError.message));
+          } else if (isMemory) {
+            fail(new ApiError(500, 'VRAM_INSUFFICIENT', runtimeError.message));
+          } else if (known) {
+            fail(new ApiError(known.status, known.code, runtimeError.message));
+          } else {
+            fail(new ApiError(500, 'ENGINE_UNAVAILABLE', runtimeError.message));
+          }
           return;
         }
         if (code !== 0) {
@@ -259,7 +341,7 @@ export class LocalProvider implements EngineProvider {
           files.push({
             path: absolute,
             mime: file.mime,
-            kind: file.kind === 'video' ? 'video' : 'image',
+            kind: file.kind === 'video' ? 'video' : file.kind === 'audio' ? 'audio' : 'image',
             ext: extFromMime(file.mime),
             ...(file.width !== undefined ? { width: file.width } : {}),
             ...(file.height !== undefined ? { height: file.height } : {}),
@@ -272,8 +354,7 @@ export class LocalProvider implements EngineProvider {
           meta: {
             mock: false,
             provider: 'local',
-            runtime: runtime.pipeline,
-            precision: runtime.precision,
+            ...metaBase,
             ...resultMeta,
           },
         });

@@ -188,7 +188,7 @@ export async function runGenerationJob(job: JobRecord): Promise<void> {
         projectId: gen.projectId,
         sceneId: null,
         generationId: gen.generationId,
-        kind: file.kind === 'image' ? 'take_image' : 'take_video',
+        kind: file.kind === 'image' ? 'take_image' : file.kind === 'video' ? 'take_video' : 'take_audio',
         filename: relativePath,
         originalName: null,
         mime: file.mime,

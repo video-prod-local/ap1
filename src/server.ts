@@ -8,6 +8,7 @@ import { reloadCatalog, getCatalogIssues, getModels } from './catalog/loader.ts'
 import { db } from './providers/jsonDb.ts';
 import { storageRoot } from './helpers/paths.ts';
 import { getFfmpegInfo } from './helpers/ffmpeg.ts';
+import { runtimePool } from './providers/engine/runtimePool.ts';
 import { startWorker, stopWorker } from './modules/jobs/worker.ts';
 
 const app = createApp();
@@ -29,6 +30,8 @@ function shutdown(signal: string): void {
   shuttingDown = true;
   console.log(`[Server] ${signal} recebido — encerrando (porta ${env.PORT})…`);
   stopWorker();
+  // Libera os modelos carregados (processos Python filhos) antes de sair.
+  runtimePool.shutdownSync();
   server.close(() => {
     void db.flush().finally(() => process.exit(0));
   });

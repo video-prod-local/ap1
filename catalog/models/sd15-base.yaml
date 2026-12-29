@@ -1,0 +1,143 @@
+# Stable Diffusion 1.5 (base oficial da comunidade) — modelo real de imagem,
+# baixado pelo NOSSO Hub direto do Hugging Face e executado pelo runtime local.
+id: sd15-base
+name: Stable Diffusion 1.5 (base)
+kind: image
+status: active
+licenseTier: open_restricted      # CreativeML OpenRAIL-M
+minVramGb: 6
+tags: [real, sd15, classico, ilustracao, base]
+recommended: false
+specialties: ["Clássico", "Ilustração", "Estilo geral"]
+recommendation: >
+  Base oficial do SD 1.5: previsível e boa para estilos variados com prompts
+  detalhados. Escolha se quer um visual mais “clássico” ou partir de prompts
+  longos e descritivos; para fotorrealismo prefira DreamShaper ou Realistic Vision.
+speed: medium
+description: >
+  Modelo real de imagens (SD 1.5 base) que roda na sua GPU via runtime local.
+  Baixe uma vez pelo Hub (~2,1 GB em fp16) e gere texto→imagem ou
+  imagem→imagem sem internet depois.
+prompt:
+  maxChars: 2000
+  supportsNegative: true
+defaultMode: t2i
+
+install:
+  source: huggingface
+  repo: stable-diffusion-v1-5/stable-diffusion-v1-5
+  revision: main
+  files:
+    - { path: model_index.json, sizeBytes: 541 }
+    - { path: feature_extractor/preprocessor_config.json, sizeBytes: 342 }
+    - { path: scheduler/scheduler_config.json, sizeBytes: 308 }
+    - { path: text_encoder/config.json, sizeBytes: 617 }
+    - { path: text_encoder/model.fp16.safetensors, sizeBytes: 246144864 }
+    - { path: tokenizer/merges.txt, sizeBytes: 524619 }
+    - { path: tokenizer/special_tokens_map.json, sizeBytes: 472 }
+    - { path: tokenizer/tokenizer_config.json, sizeBytes: 806 }
+    - { path: tokenizer/vocab.json, sizeBytes: 1059962 }
+    - { path: unet/config.json, sizeBytes: 743 }
+    - { path: unet/diffusion_pytorch_model.fp16.safetensors, sizeBytes: 1719125304 }
+    - { path: vae/config.json, sizeBytes: 547 }
+    - { path: vae/diffusion_pytorch_model.fp16.safetensors, sizeBytes: 167335342 }
+  notes: Arquivos fp16 do formato diffusers (sem safety_checker pesado).
+
+runtime:
+  pipeline: sd15
+  precision: fp16
+
+params:
+  - name: aspectRatio
+    label: Proporção
+    type: enum
+    options: ["16:9", "9:16", "1:1", "4:3", "3:4"]
+    default: "16:9"
+    ui: aspect
+  - name: resolution
+    label: Qualidade
+    type: enum
+    options: ["512", "640"]
+    labels:
+      "512": Rápido (512)
+      "640": Padrão (640)
+    default: "512"
+    ui: segmented
+  - name: steps
+    label: Passos
+    type: int
+    min: 8
+    max: 30
+    default: 20
+    ui: slider
+    group: advanced
+  - name: guidance
+    label: Aderência ao prompt (CFG)
+    type: float
+    min: 1
+    max: 12
+    step: 0.5
+    default: 7.5
+    ui: slider
+    group: advanced
+  - name: strength
+    label: Força da edição (i2i)
+    type: float
+    min: 0.1
+    max: 1
+    step: 0.05
+    default: 0.65
+    ui: slider
+    group: advanced
+    visibleIf: "mode == 'i2i'"
+    description: Quanto a imagem inicial influencia o resultado (0.1 = pouca mudança, 1 = recria).
+  - name: seed
+    label: Seed
+    type: seed
+    group: advanced
+    description: Vazio = aleatória
+  - name: quantization
+    label: Memória (quantização)
+    type: enum
+    options: ["auto", "16", "8", "4", "2", "1"]
+    labels:
+      auto: Automático (melhor que couber)
+      "16": "16 bits (fp16)"
+      "8": "8 bits (recomendado p/ economizar VRAM)"
+      "4": "4 bits (experimental — qualidade menor)"
+      "2": "2 bits (experimental — ruído)"
+      "1": "1 bit (experimental — ruído)"
+    default: auto
+    group: advanced
+    description: >
+      Em Automático o runtime tenta 16 e 8 bits na GPU inteira → GPU parcial →
+      RAM/CPU, e só depois 4/2/1 bits para caber. 8 bits é visualmente
+      equivalente ao 16 bits; 4/2/1 são experimentais.
+  - name: contextTokens
+    label: Contexto (tokens)
+    type: int
+    min: 256
+    max: 8192
+    ui: slider
+    group: advanced
+    description: >
+      Orçamento considerado no plano de memória (padrão: RUNTIME_CONTEXT_TOKENS
+      no .env); o conteúdo do contexto fica em arquivo (storage/context), não em RAM.
+
+modes:
+  - id: t2i
+    label: Texto para imagem
+    media: []
+  - id: i2i
+    label: Imagem para imagem
+    media:
+      - { role: start_image, kinds: [image], label: Imagem inicial, required: true, max: 1 }
+
+routes:
+  - provider: local
+    modes:
+      t2i: { task: txt2img }
+      i2i: { task: img2img }
+    # mesmo porte do SD 1.5 fp16: carga ~9–12 s; ~2,8 s/passo a 512×512 (RX 580 DirectML)
+    eta: "15 + steps * 2.8 * (width * height) / 262144"
+    timeoutSec: 1200

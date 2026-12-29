@@ -13,7 +13,30 @@ import type { GenerationKind } from '../enums/generation.ts';
 // (tamanho/duração/fps) e estima ETA. Fonte da verdade das regras do gerador.
 // ============================================================================
 
-export type UnavailableReason = 'DISABLED' | 'PROVIDER_MISMATCH' | 'VRAM_INSUFFICIENT' | 'MISSING_WEIGHTS';
+export type UnavailableReason = 'DISABLED' | 'PROVIDER_MISMATCH' | 'VRAM_INSUFFICIENT' | 'MISSING_WEIGHTS' | 'PIPELINE_UNSUPPORTED';
+
+/** Pipelines de imagem que o runtime local (Python/diffusers) executa hoje. */
+export const IMAGE_LOCAL_PIPELINES = ['sd15', 'sd15-lcm', 'sd-turbo'] as const;
+/** Pipelines de áudio (narração TTS local com Piper ONNX em CPU). */
+export const AUDIO_LOCAL_PIPELINES = ['piper'] as const;
+/** Todos os pipelines locais habilitados (imagem + áudio). */
+export const SUPPORTED_LOCAL_PIPELINES = [...IMAGE_LOCAL_PIPELINES, ...AUDIO_LOCAL_PIPELINES] as const;
+
+export function isImagePipelineSupported(pipeline: string | null | undefined): boolean {
+  return Boolean(pipeline && (IMAGE_LOCAL_PIPELINES as readonly string[]).includes(pipeline));
+}
+
+export function isAudioPipelineSupported(pipeline: string | null | undefined): boolean {
+  return Boolean(pipeline && (AUDIO_LOCAL_PIPELINES as readonly string[]).includes(pipeline));
+}
+
+/** Pipeline suportado pelo runtime local para o tipo de modelo (imagem/áudio/vídeo). */
+export function isPipelineSupported(pipeline: string | null | undefined, kind?: 'image' | 'video' | 'audio'): boolean {
+  if (kind === 'image') return isImagePipelineSupported(pipeline);
+  if (kind === 'audio') return isAudioPipelineSupported(pipeline);
+  if (kind === 'video') return false;
+  return Boolean(pipeline && (SUPPORTED_LOCAL_PIPELINES as readonly string[]).includes(pipeline));
+}
 
 export interface ModelAvailability {
   available: boolean;
@@ -104,8 +127,13 @@ export function getModelAvailability(model: ModelSpec, provider: 'mock' | 'local
     if (!hasMockFallback) return { available: false, unavailableReason: 'PROVIDER_MISMATCH' };
     return { available: true, unavailableReason: null };
   }
-  if (provider === 'local' && !isModelInstalled(model)) {
-    return { available: false, unavailableReason: 'MISSING_WEIGHTS' };
+  if (provider === 'local') {
+    if (!model.runtime || !isPipelineSupported(model.runtime.pipeline, model.kind)) {
+      return { available: false, unavailableReason: 'PIPELINE_UNSUPPORTED' };
+    }
+    if (!isModelInstalled(model)) {
+      return { available: false, unavailableReason: 'MISSING_WEIGHTS' };
+    }
   }
   return { available: true, unavailableReason: null };
 }
@@ -435,7 +463,7 @@ export function planGeneration(input: PlanInput): PlanResult {
   }
   const params = normalizeParams(model, rawParams, warnings);
   const resolved = resolveSize(model, params);
-  const etaVars: Record<string, unknown> = { ...params, ...resolved };
+  const etaVars: Record<string, unknown> = { ...params, ...resolved, textChars: (input.prompt ?? '').length };
   const etaSec = evaluateEta(route.eta, etaVars);
   if (etaSec === null && typeof route.eta === 'string') {
     warnings.push(`Não foi possível calcular o tempo estimado do modelo "${model.name}".`);
@@ -464,6 +492,11 @@ export function unavailableMessage(model: ModelSpec, reason: UnavailableReason |
       return `O modelo "${model.name}" não funciona no motor atual (${env.ENGINE_MODE === 'mock' ? 'simulado' : 'local'}).`;
     case 'VRAM_INSUFFICIENT':
       return `O modelo "${model.name}" precisa de ${model.minVramGb} GB de VRAM — sua GPU não tem memória suficiente.`;
+    case 'PIPELINE_UNSUPPORTED': {
+      const pipeline = model.runtime?.pipeline ?? 'desconhecido';
+      const supported = model.kind === 'audio' ? AUDIO_LOCAL_PIPELINES : model.kind === 'image' ? IMAGE_LOCAL_PIPELINES : [];
+      return `O runtime local ainda não executa o pipeline "${pipeline}" usado por "${model.name}" (suportados: ${supported.join(', ') || 'nenhum para este tipo'}).`;
+    }
     case 'MISSING_WEIGHTS': {
       const size = installSizeBytes(model);
       const sizeLabel = size ? ` (~${(size / (1024 * 1024 * 1024)).toFixed(1)} GB)` : '';

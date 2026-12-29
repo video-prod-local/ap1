@@ -18,12 +18,14 @@ export interface UploadInput {
 }
 
 export interface AssetView extends Omit<AssetRecord, 'userId'> {
-  mediaKind: 'image' | 'video';
+  mediaKind: 'image' | 'video' | 'audio';
 }
 
 function toView(record: AssetRecord): AssetView {
   const { userId: _userId, ...rest } = record;
-  const mediaKind: 'image' | 'video' = record.mime.startsWith('video/') || record.kind === 'take_video' ? 'video' : 'image';
+  const isVideo = record.mime.startsWith('video/') || record.kind === 'take_video';
+  const isAudio = record.mime.startsWith('audio/') || record.kind === 'take_audio' || record.kind === 'audio';
+  const mediaKind: 'image' | 'video' | 'audio' = isVideo ? 'video' : isAudio ? 'audio' : 'image';
   return { ...rest, mediaKind };
 }
 

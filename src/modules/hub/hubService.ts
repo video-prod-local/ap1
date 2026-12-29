@@ -2,11 +2,13 @@ import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
 import { getModelById, getModels } from '../../catalog/loader.ts';
-import { installSizeBytes, isModelInstalled } from '../../catalog/plan.ts';
+import { installSizeBytes, isModelInstalled, isPipelineSupported } from '../../catalog/plan.ts';
 import type { ModelSpec, RuntimeSpec } from '../../catalog/schema.ts';
 import { env } from '../../config/env.ts';
 import { ApiError } from '../../exceptions/ApiError.ts';
 import { hubBaseUrls, modelFilePath } from '../../helpers/paths.ts';
+import { runtimePool } from '../../providers/engine/runtimePool.ts';
+import type { LoadedModelView } from '../../providers/engine/runtimePool.ts';
 import JobRepository from '../jobs/jobRepository.ts';
 import type { JobRecord } from '../../types/job.ts';
 import { removeModelFiles } from './installRunner.ts';
@@ -20,12 +22,20 @@ import { removeModelFiles } from './installRunner.ts';
 export interface HubModelView {
   modelId: string;
   name: string;
-  kind: 'video' | 'image';
+  kind: 'video' | 'image' | 'audio';
   description: string;
   licenseTier: ModelSpec['licenseTier'];
   minVramGb: number;
   status: ModelSpec['status'];
   tags: string[];
+  recommended: boolean;
+  specialties: string[];
+  recommendation: string;
+  speed: ModelSpec['speed'] | null;
+  modes: Array<{ id: string; label: string }>;
+  pipeline: string | null;
+  pipelineSupported: boolean;
+  loaded: LoadedModelView | null;
   runtime: RuntimeSpec | null;
   repo: string | null;
   revision: string | null;
@@ -83,6 +93,14 @@ function buildView(model: ModelSpec, jobs: JobRecord[]): HubModelView {
     minVramGb: model.minVramGb,
     status: model.status,
     tags: model.tags,
+    recommended: model.recommended,
+    specialties: model.specialties,
+    recommendation: model.recommendation,
+    speed: model.speed ?? null,
+    modes: model.modes.map((mode) => ({ id: mode.id, label: mode.label })),
+    pipeline: model.runtime?.pipeline ?? null,
+    pipelineSupported: model.runtime ? isPipelineSupported(model.runtime.pipeline, model.kind) : false,
+    loaded: runtimePool.find(model.id),
     runtime: model.runtime ?? null,
     repo: install?.repo ?? null,
     revision: install?.revision ?? null,

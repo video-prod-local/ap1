@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { env } from '../../src/config/env.ts';
+import { getModels } from '../../src/catalog/loader.ts';
 import { drainQueue } from '../../src/modules/jobs/worker.ts';
 import { api, postJson, startTestServer, TINY_PNG } from '../helpers.ts';
 import type { TestServer } from '../helpers.ts';
@@ -151,8 +152,8 @@ test('engine/status e jobs: fila, detalhe e cancelamento sincronizado com o take
   assert.equal(status.status, 200);
   assert.equal(status.body.data?.engine.mode, 'mock');
   assert.equal(status.body.data?.engine.isMock, true);
-  assert.equal(status.body.data?.catalog.total, 3);
-  assert.equal(status.body.data?.catalog.available, 2);
+  assert.equal(status.body.data?.catalog.total, getModels().length);
+  assert.equal(status.body.data?.catalog.available, 3); // mock-image, mock-video e mock-audio
   assert.deepEqual(status.body.data?.catalog.issues, []);
   assert.equal(status.body.data?.queue.maxConcurrent, 1);
 

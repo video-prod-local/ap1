@@ -9,14 +9,17 @@ export const ASSET_KINDS = [
   'audio',
   'take_image',
   'take_video',
+  'take_audio',
 ] as const;
 export type AssetKind = (typeof ASSET_KINDS)[number];
 
-export const ASSET_MEDIA_KINDS = ['image', 'video'] as const;
+export const ASSET_MEDIA_KINDS = ['image', 'video', 'audio'] as const;
 export type AssetMediaKind = (typeof ASSET_MEDIA_KINDS)[number];
 
 /** Converte o kind do asset no tipo de mídia usado pelos slots do catálogo. */
 export function assetMediaKind(kind: AssetKind, mime: string): AssetMediaKind | null {
+  if (kind === 'take_audio' || kind === 'audio') return 'audio';
+  if (mime.startsWith('audio/')) return 'audio';
   if (kind === 'take_video' || kind === 'clip' || kind === 'motion' || kind === 'redraw' || kind === 'final') {
     return 'video';
   }

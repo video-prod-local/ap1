@@ -1,0 +1,145 @@
+# Narrador PT-BR (Piper) — geração de narração (texto → áudio) 100% local em CPU.
+# Vozes medium 22 kHz do repositório público rhasspy/piper-voices (Hugging Face),
+# baixadas pelo NOSSO Hub e executadas pelo runtime de áudio próprio
+# (runtime/estudio_audio.py: Piper ONNX + ajustes de emoção/tom/velocidade/pausas).
+id: piper-pt-br
+name: Narrador PT-BR (Piper)
+kind: audio
+status: active
+licenseTier: open_permissive      # Piper (MIT); vozes CC0/CC-BY (ver MODEL_CARD de cada voz)
+minVramGb: 0
+tags: [real, tts, audio, narracao, locucao, portugues, vozes, offline, cpu]
+recommended: true
+specialties: ["Narração", "Locução publicitária", "Audiolivro", "Vozes pt-BR e pt-PT"]
+recommendation: >
+  Narração em português 100% local e leve (~380 MB no total): 5 vozes, 8 emoções,
+  intensidade, velocidade, tom, volume e pausas ajustáveis. Roda em CPU (não usa
+  VRAM), ~7× mais rápido que o tempo real. Sem clonagem de voz nesta versão.
+speed: fast
+description: >
+  Gerador de narração (texto → áudio WAV) com Piper: vozes neurais em português
+  (faber, cadu, jeff e edresson no pt-BR; tugão no pt-PT). Personalize voz,
+  emoção (neutro, alegre, empolgado, sério, triste, calmo, suspense, sussurro),
+  intensidade da emoção, velocidade (0,6–1,6×), tom (−6 a +6 semitons), volume
+  (−12 a +12 dB) e pausa entre frases. A emoção é aplicada por ritmo, tom,
+  expressividade e dinâmica — o texto continua sendo falado com clareza.
+  Sem clonagem de voz; as vozes são modelos públicos do Piper.
+prompt:
+  maxChars: 5000
+  supportsNegative: false
+defaultMode: t2a
+
+install:
+  source: huggingface
+  repo: rhasspy/piper-voices
+  revision: main
+  files:
+    - { path: pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx, dest: voices/faber.onnx, sizeBytes: 63221984 }
+    - { path: pt/pt_BR/faber/medium/pt_BR-faber-medium.onnx.json, dest: voices/faber.onnx.json, sizeBytes: 6257 }
+    - { path: pt/pt_BR/cadu/medium/pt_BR-cadu-medium.onnx, dest: voices/cadu.onnx, sizeBytes: 63221984 }
+    - { path: pt/pt_BR/cadu/medium/pt_BR-cadu-medium.onnx.json, dest: voices/cadu.onnx.json, sizeBytes: 6256 }
+    - { path: pt/pt_BR/jeff/medium/pt_BR-jeff-medium.onnx, dest: voices/jeff.onnx, sizeBytes: 63221984 }
+    - { path: pt/pt_BR/jeff/medium/pt_BR-jeff-medium.onnx.json, dest: voices/jeff.onnx.json, sizeBytes: 6256 }
+    - { path: pt/pt_BR/edresson/medium/pt_BR-edresson-medium.onnx, dest: voices/edresson.onnx, sizeBytes: 63221984 }
+    - { path: pt/pt_BR/edresson/medium/pt_BR-edresson-medium.onnx.json, dest: voices/edresson.onnx.json, sizeBytes: 6349 }
+    - { path: pt/pt_PT/tugão/medium/pt_PT-tugão-medium.onnx, dest: voices/tugao.onnx, sizeBytes: 63221984 }
+    - { path: pt/pt_PT/tugão/medium/pt_PT-tugão-medium.onnx.json, dest: voices/tugao.onnx.json, sizeBytes: 6280 }
+  notes: Vozes medium 22 kHz (faber/cadu/jeff CC0; edresson CC BY 4.0; veja MODEL_CARD no repo).
+
+runtime:
+  pipeline: piper
+  precision: fp16
+
+params:
+  - name: voice
+    label: Voz
+    type: enum
+    options: ["faber", "cadu", "jeff", "edresson", "tugao"]
+    labels:
+      faber: "Faber — narrador (pt-BR)"
+      cadu: "Cadu — jovem (pt-BR)"
+      jeff: "Jeff — grave (pt-BR)"
+      edresson: "Edresson — natural (pt-BR)"
+      tugao: "Tugão — Portugal (pt-PT)"
+    default: faber
+    description: Vozes neurais do Piper (uma voz por sotaque/estilo).
+  - name: emotion
+    label: Emoção
+    type: enum
+    options: ["neutro", "alegre", "empolgado", "serio", "triste", "calmo", "suspense", "sussurro"]
+    labels:
+      neutro: "Neutro"
+      alegre: "Alegre"
+      empolgado: "Empolgado"
+      serio: "Sério"
+      triste: "Triste"
+      calmo: "Calmo"
+      suspense: "Suspense"
+      sussurro: "Sussurro"
+    default: neutro
+    description: Emoção aplicada por ritmo, tom, expressividade e dinâmica (aproximação de locução).
+  - name: emotionIntensity
+    label: Intensidade da emoção
+    type: float
+    min: 0.3
+    max: 1
+    step: 0.1
+    default: 0.7
+    ui: slider
+    description: Quanto a emoção altera a leitura (0,3 = sutil; 1 = bem marcada).
+  - name: speed
+    label: Velocidade
+    type: float
+    min: 0.6
+    max: 1.6
+    step: 0.05
+    default: 1.0
+    unit: "×"
+    ui: slider
+    description: Ritmo da fala (0,6 = mais lento; 1,6 = mais rápido).
+  - name: pitch
+    label: Tom
+    type: float
+    min: -6
+    max: 6
+    step: 0.5
+    default: 0
+    unit: semitons
+    ui: slider
+    group: advanced
+    description: Ajusta o tom da voz para cima (+) ou para baixo (−) em semitons.
+  - name: volume
+    label: Volume
+    type: float
+    min: -12
+    max: 12
+    step: 1
+    default: 0
+    unit: dB
+    ui: slider
+    group: advanced
+    description: Ganho final do áudio em decibéis (além da emoção).
+  - name: sentencePauseMs
+    label: Pausa entre frases
+    type: int
+    min: 0
+    max: 1500
+    step: 50
+    default: 350
+    unit: ms
+    ui: slider
+    group: advanced
+    description: Silêncio entre frases (parágrafos respiram ~1,8× mais).
+
+modes:
+  - id: t2a
+    label: Texto para narração
+    media: []
+
+routes:
+  - provider: local
+    modes:
+      t2a: { task: tts }
+    # Piper ~7× tempo real na CPU + carga da voz (~1,5 s): 200 caracteres ≈ 14 s
+    eta: "6 + 0.045 * textChars"
+    timeoutSec: 600

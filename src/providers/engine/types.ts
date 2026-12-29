@@ -46,7 +46,7 @@ export interface ProviderCtx {
 export interface EngineOutputFile {
   path: string;
   mime: string;
-  kind: 'image' | 'video';
+  kind: 'image' | 'video' | 'audio';
   ext: string;
   width?: number;
   height?: number;

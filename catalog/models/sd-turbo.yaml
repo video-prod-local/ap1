@@ -1,0 +1,141 @@
+# SD-Turbo (Stability AI) — 1 a 4 passos, sem CFG; o mais rápido do catálogo.
+# Licença: Stability AI Community License (uso comercial sujeito aos termos da Stability).
+id: sd-turbo
+name: SD-Turbo (ultrarrápido)
+kind: image
+status: active
+licenseTier: open_restricted      # Stability AI Community License (ver README do repo)
+minVramGb: 6
+tags: [real, sd21, turbo, rapido, rascunho, ideias]
+recommended: false
+specialties: ["Exploração de ideias", "Rascunhos", "1–4 passos"]
+recommendation: >
+  Gera em 1–4 passos (o mais rápido do catálogo): ótimo para testar
+  composições e conceitos em segundos. A qualidade é mais “artística” e o
+  controle por prompt é menor que o do DreamShaper; use para rascunhar e depois
+  refinar em um modelo SD 1.5.
+speed: fast
+description: >
+  SD-Turbo (base SD 2.1, 512 px): distilado para 1–4 passos sem classifier-free
+  guidance. Modelo leve (~2,4 GiB em fp16), roda fácil na GPU ou RAM. Licença
+  Stability AI Community License — veja os termos antes de uso comercial.
+prompt:
+  maxChars: 2000
+  supportsNegative: false
+defaultMode: t2i
+
+install:
+  source: huggingface
+  repo: stabilityai/sd-turbo
+  revision: main
+  files:
+    - { path: model_index.json, sizeBytes: 616 }
+    - { path: scheduler/scheduler_config.json, sizeBytes: 553 }
+    - { path: text_encoder/config.json, sizeBytes: 618 }
+    - { path: text_encoder/model.fp16.safetensors, sizeBytes: 680820392 }
+    - { path: tokenizer/merges.txt, sizeBytes: 524619 }
+    - { path: tokenizer/special_tokens_map.json, sizeBytes: 574 }
+    - { path: tokenizer/tokenizer_config.json, sizeBytes: 855 }
+    - { path: tokenizer/vocab.json, sizeBytes: 1059962 }
+    - { path: unet/config.json, sizeBytes: 1867 }
+    - { path: unet/diffusion_pytorch_model.fp16.safetensors, sizeBytes: 1731904736 }
+    - { path: vae/config.json, sizeBytes: 655 }
+    - { path: vae/diffusion_pytorch_model.fp16.safetensors, sizeBytes: 167335342 }
+  notes: Arquivos fp16 (sem safety_checker/feature_extractor no model_index).
+
+runtime:
+  pipeline: sd-turbo
+  precision: fp16
+
+params:
+  - name: aspectRatio
+    label: Proporção
+    type: enum
+    options: ["16:9", "9:16", "1:1", "4:3", "3:4"]
+    default: "1:1"
+    ui: aspect
+  - name: resolution
+    label: Qualidade
+    type: enum
+    options: ["512"]
+    labels:
+      "512": 512 px (nativo)
+    default: "512"
+    ui: segmented
+  - name: steps
+    label: Passos
+    type: int
+    min: 1
+    max: 4
+    default: 2
+    ui: slider
+    group: advanced
+    description: SD-Turbo foi treinado para 1–4 passos.
+  - name: guidance
+    label: Aderência ao prompt (CFG)
+    type: float
+    min: 0
+    max: 2
+    step: 0.5
+    default: 0
+    ui: slider
+    group: advanced
+    description: SD-Turbo ignora o CFG (0 = sem classifier-free guidance).
+  - name: strength
+    label: Força da edição (i2i)
+    type: float
+    min: 0.1
+    max: 1
+    step: 0.05
+    default: 0.6
+    ui: slider
+    group: advanced
+    visibleIf: "mode == 'i2i'"
+  - name: seed
+    label: Seed
+    type: seed
+    group: advanced
+    description: Vazio = aleatória
+  - name: quantization
+    label: Memória (quantização)
+    type: enum
+    options: ["auto", "16", "8", "4", "2", "1"]
+    labels:
+      auto: Automático (melhor que couber)
+      "16": "16 bits (fp16)"
+      "8": "8 bits (recomendado p/ economizar VRAM)"
+      "4": "4 bits (experimental — qualidade menor)"
+      "2": "2 bits (experimental — ruído)"
+      "1": "1 bit (experimental — ruído)"
+    default: auto
+    group: advanced
+    description: >
+      Em Automático o runtime tenta 16 e 8 bits na GPU inteira → GPU parcial →
+      RAM/CPU, e só depois 4/2/1 bits para caber.
+  - name: contextTokens
+    label: Contexto (tokens)
+    type: int
+    min: 256
+    max: 8192
+    ui: slider
+    group: advanced
+    description: >
+      Orçamento no plano de memória (padrão: RUNTIME_CONTEXT_TOKENS no .env);
+      o contexto fica em arquivo (storage/context), não em RAM.
+
+modes:
+  - id: t2i
+    label: Texto para imagem
+    media: []
+  - id: i2i
+    label: Imagem para imagem
+    media:
+      - { role: start_image, kinds: [image], label: Imagem inicial, required: true, max: 1 }
+
+routes:
+  - provider: local
+    modes:
+      t2i: { task: txt2img }
+      i2i: { task: img2img }
+    eta: "15 + steps * 3.0 * (width * height) / 262144"
+    timeoutSec: 1200

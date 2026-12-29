@@ -4,9 +4,19 @@ import { ApiError } from '../../src/exceptions/ApiError.ts';
 import { getModelById, getModels } from '../../src/catalog/loader.ts';
 import { getModelAvailability, planGeneration, resolveSize } from '../../src/catalog/plan.ts';
 
-test('catálogo carrega os modelos mock e o modelo real (DreamShaper 8)', () => {
+test('catálogo carrega os modelos mock e os modelos reais compatíveis (imagem SD 1.5/LCM/Turbo)', () => {
   const ids = getModels().map((model) => model.id).sort();
-  assert.deepEqual(ids, ['dreamshaper-8', 'mock-image', 'mock-video']);
+  assert.deepEqual(ids, [
+    'dreamshaper-8',
+    'dreamshaper-8-lcm',
+    'mock-audio',
+    'mock-image',
+    'mock-video',
+    'piper-pt-br',
+    'realistic-vision-51',
+    'sd-turbo',
+    'sd15-base',
+  ]);
   const video = getModelById('mock-video');
   assert.ok(video);
   assert.equal(video.kind, 'video');
@@ -18,9 +28,56 @@ test('catálogo carrega os modelos mock e o modelo real (DreamShaper 8)', () => 
   assert.equal(real.kind, 'image');
   assert.equal(real.install?.repo, 'Lykon/dreamshaper-8');
   assert.equal(real.runtime?.pipeline, 'sd15');
+  assert.equal(real.recommended, true);
+  assert.ok(real.specialties.length > 0);
+  assert.ok(real.recommendation.length > 0);
   const availability = getModelAvailability(real, 'mock');
   assert.equal(availability.available, false);
   assert.equal(availability.unavailableReason, 'PROVIDER_MISMATCH');
+
+  // Explorador: cada modelo real tem especialidades, recomendação, velocidade e pesos declarados.
+  for (const id of ['dreamshaper-8', 'dreamshaper-8-lcm', 'sd-turbo', 'sd15-base', 'realistic-vision-51']) {
+    const model = getModelById(id);
+    assert.ok(model, id);
+    assert.equal(model.routes.some((route) => route.provider === 'local'), true, id);
+    assert.ok(model.install && model.install.files.length >= 12, id);
+    assert.ok(model.specialties.length > 0, id);
+    assert.ok(model.recommendation.length > 0, id);
+    assert.ok(model.speed === 'fast' || model.speed === 'medium' || model.speed === 'slow', id);
+    assert.ok(['sd15', 'sd15-lcm', 'sd-turbo'].includes(model.runtime?.pipeline ?? ''), id);
+  }
+  assert.equal(getModelById('dreamshaper-8-lcm')?.runtime?.pipeline, 'sd15-lcm');
+  assert.equal(getModelById('sd-turbo')?.runtime?.pipeline, 'sd-turbo');
+
+  // Áudio: narrador real (Piper) e simulado; personalização de voz/emoção/prosódia no schema.
+  const narrator = getModelById('piper-pt-br');
+  assert.ok(narrator);
+  assert.equal(narrator.kind, 'audio');
+  assert.equal(narrator.runtime?.pipeline, 'piper');
+  assert.equal(narrator.install?.repo, 'rhasspy/piper-voices');
+  assert.equal(narrator.install?.files.length, 10);
+  const paramNames = narrator.params.map((param) => param.name);
+  for (const name of ['voice', 'emotion', 'emotionIntensity', 'speed', 'pitch', 'volume', 'sentencePauseMs']) {
+    assert.ok(paramNames.includes(name), `parâmetro ${name} no narrador`);
+  }
+  assert.deepEqual(narrator.params.find((param) => param.name === 'voice')?.options, ['faber', 'cadu', 'jeff', 'edresson', 'tugao']);
+  assert.deepEqual(narrator.params.find((param) => param.name === 'emotion')?.options, [
+    'neutro',
+    'alegre',
+    'empolgado',
+    'serio',
+    'triste',
+    'calmo',
+    'suspense',
+    'sussurro',
+  ]);
+  assert.equal(getModelAvailability(narrator, 'mock').unavailableReason, 'PROVIDER_MISMATCH');
+  const mockAudio = getModelById('mock-audio');
+  assert.ok(mockAudio);
+  assert.equal(mockAudio.kind, 'audio');
+  assert.equal(mockAudio.routes[0]?.provider, 'mock');
+  assert.equal(getModelAvailability(mockAudio, 'mock').available, true);
+  assert.equal(getModelAvailability(mockAudio, 'local').available, true); // fallback "Simulado" no modo local
 });
 
 test('plan mock-image t2i aplica defaults, gera seed e calcula tamanho/ETA', () => {

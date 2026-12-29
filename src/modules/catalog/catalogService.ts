@@ -26,6 +26,7 @@ export interface CatalogPlanPayload {
   mode?: string | undefined;
   params?: Record<string, unknown> | undefined;
   media: Array<{ role: string }>;
+  prompt?: string | undefined;
 }
 
 function etaHintFor(model: ModelSpec): number | null {
@@ -48,7 +49,7 @@ function toView(model: ModelSpec): CatalogModelView {
     unavailableReason: availability.unavailableReason,
     unavailableMessage: availability.available ? null : unavailableMessage(model, availability.unavailableReason),
     isMock,
-    recommended: model.tags.includes('recomendado'),
+    recommended: model.recommended,
     etaHint: etaHintFor(model),
   };
 }
@@ -81,6 +82,7 @@ export default class CatalogService {
       mode: payload.mode,
       params: payload.params ?? {},
       media: payload.media,
+      prompt: payload.prompt,
     });
     return {
       modelId: plan.model.id,

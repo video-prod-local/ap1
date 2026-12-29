@@ -1,0 +1,142 @@
+# DreamShaper 8 LCM — mesma família do DreamShaper 8 com sampler LCM (4–8 passos).
+# Pesos fp32 no repositório (sem variante fp16): download ~4,0 GiB.
+id: dreamshaper-8-lcm
+name: DreamShaper 8 LCM (rápido)
+kind: image
+status: active
+licenseTier: open_restricted      # CreativeML OpenRAIL-M
+minVramGb: 6
+tags: [real, sd15, lcm, rapido, rascunho, fotorrealismo]
+recommended: true
+specialties: ["Rascunhos rápidos", "Fotorrealismo", "Iteração"]
+recommendation: >
+  Mesmo visual do DreamShaper 8 com 4–8 passos (LCM): ~2–3× mais rápido para
+  explorar ideias e ajustar prompt. O download é maior (~4,0 GiB, pesos fp32),
+  mas depois de instalado gera bem mais rápido que o DreamShaper comum.
+speed: fast
+description: >
+  Versão LCM do DreamShaper 8 (SD 1.5): com scheduler LCM gera imagens boas em
+  4–8 passos. Ideal para rascunhos e iteração rápida; use CFG baixo (~1,5).
+prompt:
+  maxChars: 2000
+  supportsNegative: true
+defaultMode: t2i
+
+install:
+  source: huggingface
+  repo: Lykon/dreamshaper-8-lcm
+  revision: main
+  files:
+    - { path: model_index.json, sizeBytes: 624 }
+    - { path: feature_extractor/preprocessor_config.json, sizeBytes: 548 }
+    - { path: scheduler/scheduler_config.json, sizeBytes: 374 }
+    - { path: text_encoder/config.json, sizeBytes: 560 }
+    - { path: text_encoder/model.safetensors, sizeBytes: 492265168 }
+    - { path: tokenizer/merges.txt, sizeBytes: 524619 }
+    - { path: tokenizer/special_tokens_map.json, sizeBytes: 586 }
+    - { path: tokenizer/tokenizer_config.json, sizeBytes: 704 }
+    - { path: tokenizer/vocab.json, sizeBytes: 1059962 }
+    - { path: unet/config.json, sizeBytes: 1778 }
+    - { path: unet/diffusion_pytorch_model.safetensors, sizeBytes: 3438167536 }
+    - { path: vae/config.json, sizeBytes: 601 }
+    - { path: vae/diffusion_pytorch_model.safetensors, sizeBytes: 334643268 }
+  notes: Pesos fp32 (sem variante fp16); o runtime carrega em fp16 e aplica o LCMScheduler.
+
+runtime:
+  pipeline: sd15-lcm
+  precision: fp16
+
+params:
+  - name: aspectRatio
+    label: Proporção
+    type: enum
+    options: ["16:9", "9:16", "1:1", "4:3", "3:4"]
+    default: "1:1"
+    ui: aspect
+  - name: resolution
+    label: Qualidade
+    type: enum
+    options: ["512", "640"]
+    labels:
+      "512": Rápido (512)
+      "640": Padrão (640)
+    default: "512"
+    ui: segmented
+  - name: steps
+    label: Passos
+    type: int
+    min: 4
+    max: 10
+    default: 6
+    ui: slider
+    group: advanced
+    description: LCM funciona bem com 4–8 passos.
+  - name: guidance
+    label: Aderência ao prompt (CFG)
+    type: float
+    min: 1
+    max: 3
+    step: 0.5
+    default: 1.5
+    ui: slider
+    group: advanced
+    description: No LCM o CFG ideal é baixo (1–2).
+  - name: strength
+    label: Força da edição (i2i)
+    type: float
+    min: 0.1
+    max: 1
+    step: 0.05
+    default: 0.6
+    ui: slider
+    group: advanced
+    visibleIf: "mode == 'i2i'"
+  - name: seed
+    label: Seed
+    type: seed
+    group: advanced
+    description: Vazio = aleatória
+  - name: quantization
+    label: Memória (quantização)
+    type: enum
+    options: ["auto", "16", "8", "4", "2", "1"]
+    labels:
+      auto: Automático (melhor que couber)
+      "16": "16 bits (fp16)"
+      "8": "8 bits (recomendado p/ economizar VRAM)"
+      "4": "4 bits (experimental — qualidade menor)"
+      "2": "2 bits (experimental — ruído)"
+      "1": "1 bit (experimental — ruído)"
+    default: auto
+    group: advanced
+    description: >
+      Em Automático o runtime tenta 16 e 8 bits na GPU inteira → GPU parcial →
+      RAM/CPU, e só depois 4/2/1 bits para caber.
+  - name: contextTokens
+    label: Contexto (tokens)
+    type: int
+    min: 256
+    max: 8192
+    ui: slider
+    group: advanced
+    description: >
+      Orçamento no plano de memória (padrão: RUNTIME_CONTEXT_TOKENS no .env);
+      o contexto fica em arquivo (storage/context), não em RAM.
+
+modes:
+  - id: t2i
+    label: Texto para imagem
+    media: []
+  - id: i2i
+    label: Imagem para imagem
+    media:
+      - { role: start_image, kinds: [image], label: Imagem inicial, required: true, max: 1 }
+
+routes:
+  - provider: local
+    modes:
+      t2i: { task: txt2img }
+      i2i: { task: img2img }
+    # LCM com 6 passos ≈ carga (~15 s) + ~10 s de geração a 512×512
+    eta: "15 + steps * 2.8 * (width * height) / 262144"
+    timeoutSec: 1200

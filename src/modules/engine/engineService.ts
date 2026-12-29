@@ -4,6 +4,7 @@ import { getFfmpegInfo } from '../../helpers/ffmpeg.ts';
 import { contextRoot, dataFilePath, hubBaseUrls, modelsRoot, storageRoot } from '../../helpers/paths.ts';
 import { getModels } from '../../catalog/loader.ts';
 import { isModelInstalled } from '../../catalog/plan.ts';
+import { runtimePool } from '../../providers/engine/runtimePool.ts';
 import CatalogService from '../catalog/catalogService.ts';
 import JobRepository from '../jobs/jobRepository.ts';
 
@@ -42,6 +43,7 @@ export default class EngineService {
         engineMode: env.ENGINE_MODE,
         python: env.RUNTIME_PYTHON,
         script: env.RUNTIME_SCRIPT,
+        audioScript: env.RUNTIME_AUDIO_SCRIPT,
         libsDir: env.RUNTIME_LIBS_DIR,
         device: env.RUNTIME_DEVICE,
         timeoutSec: Math.round(env.RUNTIME_TIMEOUT_MS / 1000),
@@ -53,6 +55,11 @@ export default class EngineService {
         contextTokens: env.RUNTIME_CONTEXT_TOKENS,
         contextDir: contextRoot(),
         forceTier: env.RUNTIME_FORCE_TIER || null,
+        // Modelos carregados (estilo LM Studio): pipeline residente na memória,
+        // vários modelos ao mesmo tempo se couberem, descarregamento por ociosidade.
+        poolEnabled: env.RUNTIME_POOL_ENABLED,
+        idleUnloadSec: Math.round(env.RUNTIME_IDLE_UNLOAD_MS / 1000),
+        loadedModels: runtimePool.list().map((loaded) => loaded.modelId),
         memoryNote:
           'Carregamento estilo LM Studio: tenta GPU inteira, depois GPU parcial (VAE na CPU), GPU em blocos do UNet (streaming CPU↔GPU) e por fim RAM/CPU, reduzindo os bits (16 → 8 → 4 → 2 → 1) para caber. O contexto fica em arquivo (storage/context), não em memória; só avisa “não foi possível carregar” quando nenhum plano couber.',
       },

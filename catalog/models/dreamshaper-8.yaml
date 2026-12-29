@@ -8,7 +8,14 @@ kind: image
 status: active
 licenseTier: open_restricted      # CreativeML OpenRAIL-M — revisar uso antes de distribuir
 minVramGb: 6
-tags: [real, sd15, rapido]
+tags: [real, sd15, rapido, versatil, fotorrealismo]
+recommended: true
+specialties: ["Fotorrealismo", "Fantasia", "Cenas gerais"]
+recommendation: >
+  O mais equilibrado para começar: bom em fotos, ilustração e fantasia.
+  16 passos, 512–640 px, ~2,1 GB. Cabe folgado em 8 GB e também roda com
+  8 bits (visualmente igual) em GPUs menores.
+speed: medium
 description: >
   Modelo real de imagens (SD 1.5 fine-tune) que roda na sua GPU via runtime
   local. Baixe uma vez pelo Hub de modelos (~2,1 GB) e gere texto→imagem ou

@@ -2,27 +2,35 @@
 """
 Runtime local do Estúdio Local — inferência própria, sem ComfyUI e sem nuvem.
 
-Chamado pela API (Node) como processo filho:
-    <RUNTIME_PYTHON> -u runtime/estudio_runtime.py <runtime-job.json>
+Dois modos de execução (o Node controla o processo filho):
+  1. Job único:  <RUNTIME_PYTHON> -u runtime/estudio_runtime.py <runtime-job.json>
+  2. Servidor:   <RUNTIME_PYTHON> -u runtime/estudio_runtime.py --serve
+     Mantém os modelos CARREGADOS na memória (GPU/RAM) entre gerações — como no
+     LM Studio — e aceita vários modelos carregados ao mesmo tempo, desde que
+     caibam no orçamento de VRAM/RAM (o Node reserva a memória de cada um e
+     envia `budget.reservedVramBytes` / `budget.reservedRamBytes` no load).
+     Comandos por linha no stdin (JSON): load, generate, unload, shutdown.
+     Eventos/respostas por linha no stdout (JSON): progress, log, ready, reply,
+     result, error — sempre com o `id` do comando quando aplicável.
 
 Lógica de memória (estilo LM Studio):
-  1. Planeja o carregamento considerando VRAM (ESTUDIO_GPU_VRAM_GB) e RAM disponível.
-  2. Ordem de preferência (auto): GPU inteira → GPU parcial (TE+UNet na GPU, VAE na
-     CPU) → GPU em blocos do UNet (streaming CPU↔GPU) → tudo na RAM (CPU).
-  3. Quantização weight-only: 16 bits (fp16 original), 8, 4, 2 e 1 bit (empacotado
-     em uint8 + escalas por grupo, desquantizado no forward — ver estudio_quant.py).
-     Em "auto", tenta primeiro os melhores bits que cabem na GPU; se nenhum plano
-     couber em VRAM, tenta RAM; só então informa que não é possível carregar.
-  4. Contexto em ARQUIVO: o job pode apontar `contextFile` (JSONL em storage/context);
-     o runtime lê o arquivo (conta entradas / usa trecho) em vez de manter o contexto
-     em memória; `contextTokens` entra na estimativa (pequeno orçamento).
-  5. Se um plano falhar por memória (OOM/DirectML), tenta o próximo automaticamente.
+  1. Planeja o carregamento considerando VRAM (ESTUDIO_GPU_VRAM_GB), RAM
+     disponível e o orçamento de contexto (contextTokens).
+  2. Tiers: GPU inteira → GPU parcial (text encoder + UNet na GPU, VAE na CPU)
+     → RAM (CPU). `gpu_blocks` (streaming de blocos) só com
+     ESTUDIO_RUNTIME_FORCE_TIER=gpu_blocks (experimental, muito lento no DirectML).
+  3. Quantização weight-only: 16 bits (fp16 original), 8, 4, 2 e 1 bit
+     (empacotado em uint8 + escalas fp16 por grupo — ver estudio_quant.py).
+     Em "auto": 16/8 bits primeiro (qualidade), depois 4, 2 e 1 bit.
+  4. Contexto em ARQUIVO: `contextFile` (JSONL em storage/context) é lido e
+     contado; `contextTokens` entra no plano de memória — nada de contexto
+     residente em memória.
+  5. Se um plano falhar por memória, tenta o próximo candidato; se nada couber,
+     emite erro `INSUFFICIENT_MEMORY` (ou `RUNTIME_MEMORY_FULL` quando os
+     modelos já carregados ocupam a memória).
 
-Comunicação (stdout, JSON por linha):
-  {"type":"progress","percent":0..100,"message":"..."}
-  {"type":"log","message":"..."}
-  {"type":"result","files":[...],"meta":{...}}
-  {"type":"error","code":"...","message":"..."}
+Pipelines suportados: `sd15` (DPM++ karras), `sd15-lcm` (LCMScheduler, poucos
+passos), `sd-turbo` (Euler Ancestral, 1–4 passos, sem CFG).
 """
 import ctypes
 import gc
@@ -46,10 +54,20 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 GB = 1024 ** 3
+SUPPORTED_PIPELINES = ("sd15", "sd15-lcm", "sd-turbo")
+
+_REQ_ID = None
+
+
+def set_request_id(value):
+    global _REQ_ID
+    _REQ_ID = value
 
 
 def emit(obj):
     try:
+        if _REQ_ID is not None and "id" not in obj:
+            obj = dict(obj, id=_REQ_ID)
         sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
         sys.stdout.flush()
     except Exception:  # noqa: BLE001
@@ -67,10 +85,11 @@ def log(message):
 class PlanError(RuntimeError):
     """Falha ao carregar/executar um plano de memória (permite tentar o próximo)."""
 
-    def __init__(self, message, memory_related=True, tried=None):
+    def __init__(self, message, memory_related=True, tried=None, code=None):
         super().__init__(message)
         self.memory_related = memory_related
         self.tried = tried or []
+        self.code = code or ("INSUFFICIENT_MEMORY" if memory_related else "ENGINE_UNAVAILABLE")
 
 
 # --- Memória da máquina -------------------------------------------------------
@@ -163,6 +182,17 @@ def pick_device(torch):
     return torch.device("cpu"), "CPU", None
 
 
+def vram_budget_bytes(device):
+    """Orçamento de VRAM em bytes (ESTUDIO_GPU_VRAM_GB; 0 = desconhecido)."""
+    try:
+        vram_gb = float(os.environ.get("ESTUDIO_GPU_VRAM_GB", "8") or 8)
+    except ValueError:
+        vram_gb = 8.0
+    if device.type == "cpu" or vram_gb <= 0:
+        return None
+    return int(vram_gb * GB)
+
+
 # --- Plano de memória (LM Studio-like) ---------------------------------------
 
 def parse_quantization(value):
@@ -197,7 +227,7 @@ TIER_LABELS = {
 
 
 def estimate_need(bits, tier, weights_fp16, context_bytes):
-    """Estimativa conservadora (bytes) de memória para um plano (bits, tier)."""
+    """Estimativa conservadora (bytes) de memória para um plano (bits, tier) -> (vram, ram)."""
     w = estimate_quantized_bytes(weights_fp16, bits)
     gpu_overhead = int(1.25 * GB)
     cpu_overhead = int(1.0 * GB)
@@ -225,7 +255,13 @@ def estimate_need(bits, tier, weights_fp16, context_bytes):
     return 0, ram
 
 
-def build_plan(job, vram_bytes, ram_avail_bytes, device, device_name_str, weights_override=None):
+def build_plan(job, vram_bytes, ram_avail_bytes, device, device_name_str, weights_override=None, reserved_vram=0, reserved_ram=0):
+    """Lista de planos possíveis (candidatos ordenados) dentro do orçamento disponível.
+
+    `reserved_vram` / `reserved_ram` são bytes já reservados por OUTROS modelos
+    carregados no mesmo runtime (LM Studio-like: vários modelos carregados ao
+    mesmo tempo desde que caibam juntos).
+    """
     weights_fp16 = int(weights_override) if weights_override is not None else weights_fp16_bytes(job["modelDir"])
     context_tokens = int(job.get("contextTokens") or 2048)
     context_bytes = context_tokens * 4096  # orçamento conservador de KV/contexto
@@ -242,10 +278,14 @@ def build_plan(job, vram_bytes, ram_avail_bytes, device, device_name_str, weight
         # DirectML; no automático tentamos GPU inteira → GPU parcial → RAM/CPU.
         tiers = ["gpu_full", "gpu_partial", "ram"]
 
-    ram_budget = int(ram_avail_bytes * 0.85) if ram_avail_bytes else None
+    reserved_vram = max(0, int(reserved_vram or 0))
+    reserved_ram = max(0, int(reserved_ram or 0))
+    ram_total, ram_avail = get_ram_info()
+    ram_budget = max(0, int((ram_avail_bytes if ram_avail_bytes is not None else (ram_avail or 0)) * 0.85) - reserved_ram) if ram_avail_bytes else None
+    vram_free = (vram_bytes - reserved_vram) if vram_bytes is not None else None
 
     def fits(need_vram, need_ram):
-        if device.type != "cpu" and vram_bytes is not None and need_vram > vram_bytes:
+        if device.type != "cpu" and vram_free is not None and need_vram > vram_free:
             return False
         if ram_budget is not None and need_ram > ram_budget:
             return False
@@ -282,8 +322,12 @@ def build_plan(job, vram_bytes, ram_avail_bytes, device, device_name_str, weight
     info = {
         "weightsFp16Bytes": weights_fp16,
         "vramBudgetGb": round(vram_bytes / GB, 1) if vram_bytes is not None else None,
-        "ramTotalGb": round(get_ram_info()[0] / GB, 1) if get_ram_info()[0] else None,
-        "ramAvailGb": round(ram_avail_bytes / GB, 1) if ram_avail_bytes else None,
+        "ramTotalGb": round(ram_total / GB, 1) if ram_total else None,
+        "ramAvailGb": round(ram_avail / GB, 1) if ram_avail else None,
+        "reservedVramBytes": reserved_vram,
+        "reservedRamBytes": reserved_ram,
+        "reservedVramGb": round(reserved_vram / GB, 2) if reserved_vram else 0,
+        "reservedRamGb": round(reserved_ram / GB, 2) if reserved_ram else 0,
         "contextTokens": context_tokens,
         "requestedQuantization": requested,
         "device": device_name_str,
@@ -296,18 +340,41 @@ def build_plan(job, vram_bytes, ram_avail_bytes, device, device_name_str, weight
 def insufficient_message(info):
     vram = info.get("vramBudgetGb")
     ram = info.get("ramAvailGb")
-    return (
+    message = (
         "Não foi possível carregar o modelo com a memória disponível "
-        "(VRAM orçada: %s GB; RAM livre: %s GB; pesos fp16: %.2f GB). "
-        "Tente uma quantização menor (8, 4, 2 ou 1 bits), reduza a resolução/etapas ou feche outros programas."
+        "(VRAM orçada: %s GB; RAM livre: %s GB; pesos fp16: %.2f GB)."
         % (vram if vram is not None else "?", ram if ram is not None else "?", info.get("weightsFp16Bytes", 0) / GB)
     )
+    if info.get("reservedVramBytes") or info.get("reservedRamBytes"):
+        message += (
+            " Outros modelos já carregados ocupam ~%.2f GB de VRAM e ~%.2f GB de RAM — ejete um deles em Motor → Modelos carregados e tente de novo."
+            % (info.get("reservedVramGb", 0), info.get("reservedRamGb", 0))
+        )
+    message += " Tente uma quantização menor (8, 4, 2 ou 1 bit), reduza a resolução/etapas ou feche outros programas."
+    return message
+
+
+def log_plan(info):
+    try:
+        log(
+            "Plano de memória: pesos fp16 %.2f GB · VRAM orçada %s GB%s · RAM livre %s GB · quantização pedida: %s · %d candidato(s)"
+            % (
+                info["weightsFp16Bytes"] / GB,
+                info["vramBudgetGb"] if info["vramBudgetGb"] is not None else "?",
+                (" (reservado por outros modelos: %.2f GB)" % info["reservedVramGb"]) if info.get("reservedVramGb") else "",
+                info["ramAvailGb"] if info["ramAvailGb"] is not None else "?",
+                info["requestedQuantization"],
+                len(info["candidates"]),
+            )
+        )
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # --- Carregamento e execução --------------------------------------------------
 
-def load_pipe(task, model_dir, dtype, torch, variant="fp16"):
-    from diffusers import StableDiffusionImg2ImgPipeline, StableDiffusionPipeline
+def load_pipe(model_dir, dtype, torch, variant="fp16"):
+    from diffusers import StableDiffusionPipeline
 
     kwargs = dict(
         torch_dtype=dtype,
@@ -318,18 +385,70 @@ def load_pipe(task, model_dir, dtype, torch, variant="fp16"):
     )
     if variant:
         kwargs["variant"] = variant
-    cls = StableDiffusionImg2ImgPipeline if task == "img2img" else StableDiffusionPipeline
-    return cls.from_pretrained(model_dir, **kwargs)
+    return StableDiffusionPipeline.from_pretrained(model_dir, **kwargs)
 
 
-def load_with_variants(task, model_dir, dtype, torch):
+def load_with_variants(model_dir, dtype, torch):
     last_error = None
     for variant in ("fp16", None):
         try:
-            return load_pipe(task, model_dir, dtype, torch, variant=variant)
+            return load_pipe(model_dir, dtype, torch, variant=variant)
         except Exception as exc:  # noqa: BLE001
             last_error = exc
     raise last_error if last_error else RuntimeError("Não foi possível carregar o modelo.")
+
+
+def configure_scheduler(pipe, pipeline):
+    """Ajusta o scheduler conforme o pipeline declarado no catálogo."""
+    if pipeline == "sd15-lcm":
+        from diffusers import LCMScheduler
+
+        try:
+            pipe.scheduler = LCMScheduler.from_config(pipe.scheduler.config)
+            return "LCMScheduler"
+        except Exception as exc:  # noqa: BLE001
+            raise PlanError("Não foi possível configurar o scheduler LCM: %s" % str(exc)[:200], memory_related=False)
+    if pipeline == "sd-turbo":
+        try:
+            from diffusers import EulerAncestralDiscreteScheduler
+
+            pipe.scheduler = EulerAncestralDiscreteScheduler.from_config(pipe.scheduler.config, timestep_spacing="trailing")
+            return "EulerAncestralDiscreteScheduler"
+        except Exception as exc:  # noqa: BLE001
+            try:
+                from diffusers import EulerDiscreteScheduler
+
+                pipe.scheduler = EulerDiscreteScheduler.from_config(pipe.scheduler.config, timestep_spacing="trailing")
+                return "EulerDiscreteScheduler"
+            except Exception:  # noqa: BLE001
+                raise PlanError("Não foi possível configurar o scheduler do SD-Turbo: %s" % str(exc)[:200], memory_related=False)
+    # sd15 (e fallback): DPM++ multistep com karras
+    from diffusers import DPMSolverMultistepScheduler
+
+    try:
+        pipe.scheduler = DPMSolverMultistepScheduler.from_config(
+            pipe.scheduler.config, use_karras_sigmas=True, algorithm_type="dpmsolver++", final_sigmas_type="sigma_min"
+        )
+        return "DPMSolverMultistepScheduler"
+    except Exception as exc:  # noqa: BLE001
+        try:
+            pipe.scheduler = DPMSolverMultistepScheduler.from_config(pipe.scheduler.config)
+            return "DPMSolverMultistepScheduler"
+        except Exception:  # noqa: BLE001
+            log("Scheduler padrão mantido (%s)" % str(exc)[:120])
+            return pipe.scheduler.__class__.__name__
+
+
+def override_execution_device(pipe, device):
+    """Garante que o pipeline crie latentes/embeddings no dispositivo de execução.
+
+    No `gpu_partial` o VAE fica na CPU (primeiro módulo da assinatura), então o
+    `_execution_device` padrão do diffusers devolveria CPU e misturaria tensores
+    CPU com módulos DirectML. Sobrescrevemos só nesta instância do pipeline.
+    """
+    cls = pipe.__class__
+    patched = type(cls.__name__ + "FixedDevice", (cls,), {"_execution_device": property(lambda self: device)})
+    pipe.__class__ = patched
 
 
 def _move(value, device):
@@ -347,7 +466,7 @@ def _move(value, device):
 
 
 def attach_unet_block_offload(unet, device):
-    """Move cada bloco do UNet para a GPU só durante o forward (streaming)."""
+    """Move cada bloco do UNet para a GPU só durante o forward (streaming, experimental)."""
     handles = []
     blocks = []
     if hasattr(unet, "down_blocks"):
@@ -387,18 +506,6 @@ def release_memory(pipe, torch_directml):
                     pass
 
 
-def override_execution_device(pipe, device):
-    """Garante que o pipeline crie latentes/embeddings no dispositivo de execução.
-
-    No `gpu_partial` o VAE fica na CPU (primeiro módulo da assinatura), então o
-    `_execution_device` padrão do diffusers devolveria CPU e misturaria tensores
-    CPU com módulos DirectML. Sobrescrevemos só nesta instância do pipeline.
-    """
-    cls = pipe.__class__
-    patched = type(cls.__name__ + "FixedDevice", (cls,), {"_execution_device": property(lambda self: device)})
-    pipe.__class__ = patched
-
-
 def is_memory_error(exc):
     text = str(exc).lower()
     # Padrões específicos de falta de memória/device perdido — nada genérico como
@@ -422,101 +529,27 @@ def is_memory_error(exc):
     return any(p in text for p in patterns)
 
 
-def main():
-    if len(sys.argv) < 2:
-        emit({"type": "error", "code": "ENGINE_UNAVAILABLE", "message": "Uso: estudio_runtime.py <job.json>"})
-        return 2
-    with open(sys.argv[1], "r", encoding="utf-8") as handle:
-        job = json.load(handle)
+def create_loaded(job, plan, torch, device, device_name_str, torch_directml, info):
+    """Carrega UM plano (bits + tier) e devolve a entrada com o pipeline carregado.
 
-    task = job.get("task") or "txt2img"
-    pipeline = job.get("pipeline") or "sd15"
-    precision = job.get("precision") or "fp16"
-    model_dir = job.get("modelDir")
-    output_dir = job.get("outputDir")
-    if not model_dir or not output_dir:
-        raise RuntimeError("Job sem modelDir/outputDir.")
-    os.makedirs(output_dir, exist_ok=True)
-
-    progress(2, "Carregando bibliotecas de inferência…")
-    import torch  # noqa: WPS433
-
-    emit({"type": "log", "message": "torch %s · pipeline %s · precisão %s" % (torch.__version__, pipeline, precision)})
-    device, device_name_str, torch_directml = pick_device(torch)
-    log("Dispositivo de inferência: %s" % device_name_str)
-
-    # Orçamento de VRAM (LM Studio-like): configurável; 0 = desconhecido (tenta GPU inteira).
-    try:
-        vram_gb = float(os.environ.get("ESTUDIO_GPU_VRAM_GB", "8") or 8)
-    except ValueError:
-        vram_gb = 8.0
-    vram_bytes = int(vram_gb * GB) if (vram_gb > 0 and device.type != "cpu") else None
-    _ram_total, ram_avail = get_ram_info()
-    context_file = job.get("contextFile")
-    context_entries, context_chars = read_context_file(context_file)
-    if context_entries:
-        log("Contexto em arquivo: %d entrada(s), %d caractere(s) (lido de %s)." % (context_entries, context_chars, os.path.basename(str(context_file))))
-
-    info = build_plan(job, vram_bytes, ram_avail, device, device_name_str)
-    candidates = info["candidates"]
-    log(
-        "Plano de memória: pesos fp16 %.2f GB · VRAM orçada %s GB · RAM livre %s GB · quantização pedida: %s · %d candidato(s)"
-        % (
-            info["weightsFp16Bytes"] / GB,
-            info["vramBudgetGb"] if info["vramBudgetGb"] is not None else "?",
-            info["ramAvailGb"] if info["ramAvailGb"] is not None else "?",
-            info["requestedQuantization"],
-            len(candidates),
-        )
-    )
-
-    if not candidates:
-        raise PlanError(insufficient_message(info), memory_related=True)
-
-    tried = []
-    for plan in candidates:
-        label = "%s · %d bits" % (plan["tier"], plan["bits"])
-        if tried:
-            progress(5, "Tentando plano alternativo de memória: %s…" % label)
-        try:
-            outcome = execute_plan(job, plan, torch, device, device_name_str, torch_directml, info, context_entries, context_chars, tried)
-            emit({"type": "result", "files": outcome["files"], "meta": outcome["meta"]})
-            return 0
-        except PlanError as exc:
-            tried.append({"plan": label, "error": str(exc)[:200]})
-            if not exc.memory_related:
-                emit({"type": "error", "code": "ENGINE_UNAVAILABLE", "message": str(exc)[:600]})
-                return 1
-            log("Plano %s falhou por memória (%s) — tentando o próximo." % (label, str(exc)[:160]))
-            gc.collect()
-            continue
-
-    # Chegou aqui: todos os planos falharam por memória (erro de negócio retorna no loop).
-    all_tried = "; ".join("%s: %s" % (t["plan"], t["error"]) for t in tried)
-    message = (
-        "Não foi possível carregar/executar o modelo com a memória disponível. "
-        "Planos tentados: %s. Dica: escolha 8, 4, 2 ou 1 bits no Avançado, reduza a resolução/etapas ou feche outros programas."
-        % all_tried[:400]
-    )
-    emit({"type": "error", "code": "INSUFFICIENT_MEMORY", "message": message[:700]})
-    return 1
-
-
-def execute_plan(job, plan, torch, device, device_name_str, torch_directml, info, context_entries, context_chars, tried):
-    """Carrega e executa UM plano de memória (bits + tier); devolve files/meta.
-
-    Libera a memória do pipeline em caso de erro e lança PlanError (com
-    `memory_related` indicando se vale tentar o próximo plano ou abortar).
+    Lança PlanError (com `memory_related`) em caso de falha; libera memória antes.
     """
-    from diffusers import DPMSolverMultistepScheduler
-    from PIL import Image
-    import estudio_quant
+    from diffusers import StableDiffusionPipeline  # noqa: F401 (garante lib carregada)
 
     bits = plan["bits"]
     tier = plan["tier"]
-    task = job.get("task") or "txt2img"
+    pipeline = (job.get("pipeline") or "sd15").strip()
+    precision = job.get("precision") or "fp16"
     model_dir = job["modelDir"]
-    output_dir = job["outputDir"]
+    if pipeline not in SUPPORTED_PIPELINES:
+        raise PlanError(
+            "O pipeline \"%s\" ainda não é suportado pelo runtime local (suportados: %s)." % (pipeline, ", ".join(SUPPORTED_PIPELINES)),
+            memory_related=False,
+            code="PIPELINE_UNSUPPORTED",
+        )
+    if not model_dir or not os.path.isdir(model_dir):
+        raise PlanError("Os arquivos do modelo não foram encontrados em %s. Instale pelo Hub de modelos." % model_dir, memory_related=False, code="MODEL_NOT_FOUND")
+
     use_cpu = tier == "ram" or device.type == "cpu"
     dtype = torch.float32 if use_cpu else torch.float16
     started = time.time()
@@ -525,26 +558,20 @@ def execute_plan(job, plan, torch, device, device_name_str, torch_directml, info
 
     try:
         try:
-            pipe = load_with_variants(task, model_dir, dtype, torch)
+            pipe = load_with_variants(model_dir, dtype, torch)
         except Exception as exc:  # noqa: BLE001
             raise PlanError("Falha ao carregar o modelo: %s" % str(exc)[:300], memory_related=is_memory_error(exc))
 
         quantized_layers = 0
         if bits < 16:
+            import estudio_quant
+
             quantized_layers += estudio_quant.quantize_model(pipe.unet, bits)
             if getattr(pipe, "text_encoder", None) is not None:
                 quantized_layers += estudio_quant.quantize_model(pipe.text_encoder, bits)
             log("Quantização %d bits aplicada em %d camadas (UNet + text encoder)." % (bits, quantized_layers))
 
-        try:
-            pipe.scheduler = DPMSolverMultistepScheduler.from_config(
-                pipe.scheduler.config, use_karras_sigmas=True, algorithm_type="dpmsolver++", final_sigmas_type="sigma_min"
-            )
-        except Exception as exc:  # noqa: BLE001
-            try:
-                pipe.scheduler = DPMSolverMultistepScheduler.from_config(pipe.scheduler.config)
-            except Exception:  # noqa: BLE001
-                log("Scheduler padrão mantido (%s)" % str(exc)[:120])
+        scheduler_name = configure_scheduler(pipe, pipeline)
 
         for method in ("enable_attention_slicing", "enable_vae_slicing"):
             try:
@@ -566,22 +593,120 @@ def execute_plan(job, plan, torch, device, device_name_str, torch_directml, info
             pipe.unet.to(device)
             pipe.vae.to(device="cpu", dtype=torch.float32)
             override_execution_device(pipe, device)
-        if tier == "gpu_blocks" and device.type != "cpu":
+        elif tier == "gpu_blocks" and device.type != "cpu":
             pipe.vae.to(device="cpu", dtype=torch.float32)
             attach_unet_block_offload(pipe.unet, device)
 
-        steps = max(1, int(job.get("steps") or 16))
-        guidance = float(job.get("guidance") or 6.5)
-        seed = int(job.get("seed") or 0)
-        width = int(job.get("width") or 512)
-        height = int(job.get("height") or 512)
-        prompt = job.get("prompt") or ""
-        negative = job.get("negativePrompt") or None
-        generator = torch.Generator(device="cpu").manual_seed(seed)
         load_elapsed = time.time() - started
         device_label = (device_name_str + " · CPU (RAM)") if use_cpu else device_name_str
-        log("Modelo carregado em %.1f s — %s · %d bits" % (load_elapsed, device_label, bits))
-        progress(10, "Modelo carregado (%.1f s) — iniciando a geração…" % load_elapsed)
+        log("Modelo carregado em %.1f s — %s · %d bits · %s · %s" % (load_elapsed, device_label, bits, pipeline, scheduler_name))
+        return {
+            "pipe": pipe,
+            "modelDir": model_dir,
+            "pipeline": pipeline,
+            "precision": precision,
+            "bits": bits,
+            "tier": tier,
+            "deviceLabel": device_label,
+            "quantizedLayers": quantized_layers,
+            "scheduler": scheduler_name,
+            "loadSec": load_elapsed,
+            "planVramBytes": int(plan["need_vram"]),
+            "planRamBytes": int(plan["need_ram"]),
+            "info": info,
+        }
+    except PlanError:
+        to_free = pipe
+        pipe = None
+        release_memory(to_free, torch_directml)
+        raise
+    except Exception as exc:  # noqa: BLE001
+        to_free = pipe
+        pipe = None
+        release_memory(to_free, torch_directml)
+        raise PlanError(str(exc)[:400] or exc.__class__.__name__, memory_related=is_memory_error(exc))
+
+
+def load_with_fallback(job, torch, device, device_name_str, torch_directml, vram_bytes, ram_avail, reserved_vram=0, reserved_ram=0, weights_override=None):
+    """Tenta os planos candidatos em ordem até um carregar. Devolve (entry, info)."""
+    info = build_plan(
+        job,
+        vram_bytes,
+        ram_avail,
+        device,
+        device_name_str,
+        weights_override=weights_override,
+        reserved_vram=reserved_vram,
+        reserved_ram=reserved_ram,
+    )
+    log_plan(info)
+    candidates = info["candidates"]
+    if not candidates:
+        code = "RUNTIME_MEMORY_FULL" if (reserved_vram or reserved_ram) else "INSUFFICIENT_MEMORY"
+        raise PlanError(insufficient_message(info), memory_related=True, code=code)
+
+    tried = []
+    for plan in candidates:
+        label = "%s · %d bits" % (plan["tier"], plan["bits"])
+        if tried:
+            progress(5, "Tentando plano alternativo de memória: %s…" % label)
+        try:
+            entry = create_loaded(job, plan, torch, device, device_name_str, torch_directml, info)
+            entry["tried"] = tried
+            return entry, info
+        except PlanError as exc:
+            tried.append({"plan": label, "error": str(exc)[:200]})
+            if not exc.memory_related:
+                raise
+            log("Plano %s falhou por memória (%s) — tentando o próximo." % (label, str(exc)[:160]))
+            gc.collect()
+            continue
+
+    all_tried = "; ".join("%s: %s" % (t["plan"], t["error"]) for t in tried)
+    message = (
+        "Não foi possível carregar/executar o modelo com a memória disponível. "
+        "Planos tentados: %s. Dica: escolha 8, 4, 2 ou 1 bits no Avançado, reduza a resolução/etapas ou feche outros programas."
+        % all_tried[:400]
+    )
+    code = "RUNTIME_MEMORY_FULL" if (reserved_vram or reserved_ram) else "INSUFFICIENT_MEMORY"
+    raise PlanError(message, memory_related=True, tried=tried, code=code)
+
+
+def generate_with_entry(entry, job, torch, device, torch_directml, context_entries=0, context_chars=0):
+    """Gera uma imagem reutilizando o pipeline já carregado em `entry`."""
+    from PIL import Image
+    from diffusers import StableDiffusionImg2ImgPipeline
+
+    pipe = entry["pipe"]
+    task = job.get("task") or "txt2img"
+    output_dir = job.get("outputDir")
+    if not output_dir:
+        raise PlanError("Job sem outputDir.", memory_related=False)
+    os.makedirs(output_dir, exist_ok=True)
+
+    bits = entry["bits"]
+    tier = entry["tier"]
+    pipeline = entry["pipeline"]
+    device_label = entry["deviceLabel"]
+    use_cpu = tier == "ram" or device.type == "cpu"
+
+    run_pipe = pipe
+    if task == "img2img":
+        run_pipe = StableDiffusionImg2ImgPipeline.from_pipe(pipe)
+        if tier == "gpu_partial" and device.type != "cpu":
+            override_execution_device(run_pipe, device)
+
+    steps = max(1, int(job.get("steps") or 16))
+    guidance = float(job.get("guidance") if job.get("guidance") is not None else 6.5)
+    seed = int(job.get("seed") or 0)
+    width = int(job.get("width") or 512)
+    height = int(job.get("height") or 512)
+    prompt = job.get("prompt") or ""
+    negative = job.get("negativePrompt") or None
+    generator = torch.Generator(device="cpu").manual_seed(seed)
+
+    try:
+        progress(10, "Modelo pronto (%s · %d bits) — iniciando a geração…" % (device_label, bits))
 
         def on_step(_pipe, step, _timestep, callback_kwargs):
             percent = 12 + int(74 * (step + 1) / max(1, steps))
@@ -610,7 +735,7 @@ def execute_plan(job, plan, torch, device, device_name_str, torch_directml, info
                     pixels = pipe.image_processor.preprocess(init_image).to(device=vae_device, dtype=vae_dtype)
                     init_latents = vae.encode(pixels).latent_dist.sample(generator).detach().float()
                 pipeline_image = init_latents * vae.config.scaling_factor
-            latents = pipe(
+            latents = run_pipe(
                 prompt=prompt,
                 negative_prompt=negative,
                 image=pipeline_image,
@@ -622,7 +747,7 @@ def execute_plan(job, plan, torch, device, device_name_str, torch_directml, info
                 output_type="latent",
             ).images
         else:
-            latents = pipe(
+            latents = run_pipe(
                 prompt=prompt,
                 negative_prompt=negative,
                 width=width,
@@ -652,6 +777,7 @@ def execute_plan(job, plan, torch, device, device_name_str, torch_directml, info
         elapsed = time.time() - gen_started
         log("Geração concluída em %.1f s (%dx%d, %d passos, seed %d, plano %s · %d bits)" % (elapsed, width, height, steps, seed, tier, bits))
 
+        info = entry["info"]
         meta = {
             "device": device_label,
             "steps": steps,
@@ -660,17 +786,21 @@ def execute_plan(job, plan, torch, device, device_name_str, torch_directml, info
             "width": width,
             "height": height,
             "elapsedSec": round(elapsed, 1),
-            "loadSec": round(load_elapsed, 1),
+            "loadSec": round(entry["loadSec"], 1),
             "memoryTier": tier,
             "memoryTierLabel": TIER_LABELS.get(tier, tier),
             "quantizationBits": bits,
-            "quantizedLayers": quantized_layers,
+            "quantizedLayers": entry["quantizedLayers"],
+            "scheduler": entry["scheduler"],
+            "pipeline": pipeline,
+            "precision": entry["precision"],
             "vramBudgetGb": info.get("vramBudgetGb"),
             "ramAvailGb": info.get("ramAvailGb"),
             "weightsFp16Bytes": info.get("weightsFp16Bytes"),
             "contextTokens": info.get("contextTokens"),
             "contextFileEntries": context_entries,
-            "fallbackAttempts": tried,
+            "fallbackAttempts": entry.get("tried", []),
+            "reusedLoadedModel": True,
         }
         return {
             "files": [
@@ -685,11 +815,259 @@ def execute_plan(job, plan, torch, device, device_name_str, torch_directml, info
             "meta": meta,
         }
     except PlanError:
-        release_memory(pipe, torch_directml)
         raise
     except Exception as exc:  # noqa: BLE001
-        release_memory(pipe, torch_directml)
         raise PlanError(str(exc)[:400] or exc.__class__.__name__, memory_related=is_memory_error(exc))
+
+
+# --- Modo 1: job único (uma execução) ----------------------------------------
+
+def run_job_once(job):
+    pipeline = (job.get("pipeline") or "sd15").strip()
+    output_dir = job.get("outputDir")
+    model_dir = job.get("modelDir")
+    if not model_dir or not output_dir:
+        raise PlanError("Job sem modelDir/outputDir.", memory_related=False)
+    os.makedirs(output_dir, exist_ok=True)
+
+    progress(2, "Carregando bibliotecas de inferência…")
+    import torch  # noqa: WPS433
+
+    emit({"type": "log", "message": "torch %s · pipeline %s · precisão %s" % (torch.__version__, pipeline, job.get("precision") or "fp16")})
+    device, device_name_str, torch_directml = pick_device(torch)
+    log("Dispositivo de inferência: %s" % device_name_str)
+
+    vram_bytes = vram_budget_bytes(device)
+    _ram_total, ram_avail = get_ram_info()
+    context_file = job.get("contextFile")
+    context_entries, context_chars = read_context_file(context_file)
+    if context_entries:
+        log("Contexto em arquivo: %d entrada(s), %d caractere(s) (lido de %s)." % (context_entries, context_chars, os.path.basename(str(context_file))))
+
+    entry, _info = load_with_fallback(job, torch, device, device_name_str, torch_directml, vram_bytes, ram_avail)
+    outcome = generate_with_entry(entry, job, torch, device, torch_directml, context_entries, context_chars)
+    emit({"type": "result", "files": outcome["files"], "meta": outcome["meta"]})
+    return 0
+
+
+# --- Modo 2: servidor (modelos carregados, vários ao mesmo tempo) ------------
+
+class RuntimeServer:
+    def __init__(self):
+        self.loaded = {}  # modelId -> rec {entry, key, options, model, loadedAt}
+        self.torch = None
+        self.device = None
+        self.device_label = None
+        self.torch_directml = None
+        self.vram_bytes = None
+        self.ram_avail = None
+        self.ram_total = None
+
+    def ensure_inference(self):
+        if self.torch is not None:
+            return
+        progress(2, "Carregando bibliotecas de inferência…")
+        import torch  # noqa: WPS433
+
+        self.torch = torch
+        self.device, self.device_label, self.torch_directml = pick_device(torch)
+        self.vram_bytes = vram_budget_bytes(self.device)
+        self.ram_total, self.ram_avail = get_ram_info()
+        log("Servidor de runtime: dispositivo %s · orçamento VRAM %s GB · RAM livre %s GB" % (
+            self.device_label,
+            round(self.vram_bytes / GB, 1) if self.vram_bytes is not None else "?",
+            round(self.ram_avail / GB, 1) if self.ram_avail else "?",
+        ))
+
+    def view(self, rec):
+        entry = rec["entry"]
+        return {
+            "modelId": rec["modelId"],
+            "options": rec["options"],
+            "pipeline": entry["pipeline"],
+            "precision": entry["precision"],
+            "device": entry["deviceLabel"],
+            "memoryTier": entry["tier"],
+            "memoryTierLabel": TIER_LABELS.get(entry["tier"], entry["tier"]),
+            "quantizationBits": entry["bits"],
+            "quantizedLayers": entry["quantizedLayers"],
+            "scheduler": entry["scheduler"],
+            "loadSec": round(entry["loadSec"], 1),
+            "planVramBytes": entry["planVramBytes"],
+            "planRamBytes": entry["planRamBytes"],
+            "weightsFp16Bytes": entry["info"].get("weightsFp16Bytes"),
+            "vramBudgetGb": entry["info"].get("vramBudgetGb"),
+            "ramTotalGb": entry["info"].get("ramTotalGb"),
+            "contextTokens": rec["options"].get("contextTokens"),
+            "loadedAt": rec["loadedAt"],
+        }
+
+    def drop(self, model_id):
+        rec = self.loaded.pop(model_id, None)
+        if rec is None:
+            return False
+        to_free = rec["entry"].pop("pipe", None)
+        release_memory(to_free, self.torch_directml)
+        return True
+
+    def handle_load(self, cmd, rid):
+        model = cmd.get("model") or {}
+        options_in = cmd.get("options") or {}
+        model_id = str(model.get("modelId") or "")
+        if not model_id:
+            emit({"type": "reply", "id": rid, "ok": False, "code": "VALIDATION_ERROR", "message": "load sem modelId."})
+            return
+        quantization = parse_quantization(options_in.get("quantization"))
+        try:
+            context_tokens = int(options_in.get("contextTokens") or 2048)
+        except (TypeError, ValueError):
+            context_tokens = 2048
+        key = (
+            quantization,
+            context_tokens,
+            str(model.get("pipeline") or "sd15"),
+            str(model.get("precision") or "fp16"),
+            str(model.get("modelDir") or ""),
+        )
+        existing = self.loaded.get(model_id)
+        if existing is not None and existing["key"] == key:
+            emit({"type": "reply", "id": rid, "ok": True, "meta": self.view(existing), "cached": True})
+            return
+        if existing is not None:
+            self.drop(model_id)
+
+        self.ensure_inference()
+        config = dict(model)
+        config["quantization"] = quantization
+        config["contextTokens"] = context_tokens
+        job = {
+            "task": "txt2img",
+            "pipeline": config.get("pipeline") or "sd15",
+            "precision": config.get("precision") or "fp16",
+            "modelDir": config.get("modelDir"),
+            "quantization": quantization,
+            "contextTokens": context_tokens,
+        }
+        budget = cmd.get("budget") or {}
+        reserved_vram = int(budget.get("reservedVramBytes") or 0)
+        reserved_ram = int(budget.get("reservedRamBytes") or 0)
+        try:
+            entry, _info = load_with_fallback(
+                job,
+                self.torch,
+                self.device,
+                self.device_label,
+                self.torch_directml,
+                self.vram_bytes,
+                self.ram_avail,
+                reserved_vram=reserved_vram,
+                reserved_ram=reserved_ram,
+            )
+        except PlanError as exc:
+            emit({"type": "reply", "id": rid, "ok": False, "code": exc.code, "message": str(exc)[:700]})
+            return
+        rec = {
+            "modelId": model_id,
+            "key": key,
+            "options": {"quantization": options_in.get("quantization", "auto"), "contextTokens": context_tokens},
+            "entry": entry,
+            "loadedAt": int(time.time() * 1000),
+        }
+        self.loaded[model_id] = rec
+        emit({"type": "reply", "id": rid, "ok": True, "meta": self.view(rec), "cached": False})
+
+    def handle_generate(self, cmd, rid):
+        model_id = str(cmd.get("modelId") or "")
+        rec = self.loaded.get(model_id)
+        if rec is None:
+            emit({"type": "error", "id": rid, "code": "MODEL_NOT_LOADED", "message": "O modelo \"%s\" não está carregado no runtime." % model_id})
+            return
+        job = cmd.get("job") or {}
+        context_file = job.get("contextFile")
+        context_entries, context_chars = read_context_file(context_file)
+        if context_entries:
+            log("Contexto em arquivo: %d entrada(s), %d caractere(s) (lido de %s)." % (context_entries, context_chars, os.path.basename(str(context_file))))
+        try:
+            outcome = generate_with_entry(rec["entry"], job, self.torch, self.device, self.torch_directml, context_entries, context_chars)
+        except PlanError as exc:
+            if exc.memory_related:
+                # Memória apertada na geração: descarrega o modelo para liberar e
+                # permitir tentar de novo com resolução/quantização menor.
+                self.drop(model_id)
+                emit({"type": "error", "id": rid, "code": exc.code, "message": (str(exc) + " O modelo foi descarregado.")[:800]})
+            else:
+                emit({"type": "error", "id": rid, "code": exc.code, "message": str(exc)[:700]})
+            return
+        rec["entry"]["lastUsedAt"] = int(time.time() * 1000)
+        emit({"type": "result", "id": rid, "files": outcome["files"], "meta": outcome["meta"]})
+
+    def handle_command(self, cmd):
+        rid = cmd.get("id")
+        set_request_id(rid)
+        name = cmd.get("cmd")
+        try:
+            if name == "load":
+                self.handle_load(cmd, rid)
+            elif name == "generate":
+                self.handle_generate(cmd, rid)
+            elif name == "unload":
+                model_id = str(cmd.get("modelId") or "")
+                unloaded = self.drop(model_id)
+                emit({"type": "reply", "id": rid, "ok": True, "unloaded": unloaded})
+            elif name == "unload_all":
+                ids = list(self.loaded.keys())
+                for model_id in ids:
+                    self.drop(model_id)
+                emit({"type": "reply", "id": rid, "ok": True, "unloaded": len(ids)})
+            elif name == "ping":
+                emit({"type": "reply", "id": rid, "ok": True, "pid": os.getpid()})
+            elif name == "shutdown":
+                for model_id in list(self.loaded.keys()):
+                    self.drop(model_id)
+                emit({"type": "reply", "id": rid, "ok": True})
+                return False
+            else:
+                emit({"type": "reply", "id": rid, "ok": False, "code": "UNKNOWN_COMMAND", "message": "Comando desconhecido: %s" % name})
+        except Exception as exc:  # noqa: BLE001
+            traceback.print_exc()
+            emit({"type": "reply", "id": rid, "ok": False, "code": "ENGINE_UNAVAILABLE", "message": str(exc)[:600] or exc.__class__.__name__})
+        finally:
+            set_request_id(None)
+        return True
+
+    def serve(self):
+        for raw in sys.stdin:
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                cmd = json.loads(line)
+            except Exception:  # noqa: BLE001
+                emit({"type": "log", "message": "comando JSON inválido recebido no servidor de runtime"})
+                continue
+            if not isinstance(cmd, dict):
+                continue
+            if not self.handle_command(cmd):
+                break
+        for model_id in list(self.loaded.keys()):
+            self.drop(model_id)
+        return 0
+
+
+def serve():
+    emit({"type": "ready", "pid": os.getpid()})
+    return RuntimeServer().serve()
+
+
+def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--serve":
+        return serve()
+    if len(sys.argv) < 2:
+        emit({"type": "error", "code": "ENGINE_UNAVAILABLE", "message": "Uso: estudio_runtime.py <job.json> | --serve"})
+        return 2
+    with open(sys.argv[1], "r", encoding="utf-8") as handle:
+        job = json.load(handle)
+    return run_job_once(job)
 
 
 if __name__ == "__main__":
@@ -697,7 +1075,7 @@ if __name__ == "__main__":
         sys.exit(main() or 0)
     except PlanError as exc:
         traceback.print_exc()
-        emit({"type": "error", "code": "INSUFFICIENT_MEMORY" if exc.memory_related else "ENGINE_UNAVAILABLE", "message": str(exc)[:600]})
+        emit({"type": "error", "code": exc.code or ("INSUFFICIENT_MEMORY" if exc.memory_related else "ENGINE_UNAVAILABLE"), "message": str(exc)[:600]})
         sys.exit(1)
     except Exception as exc:  # noqa: BLE001
         traceback.print_exc()

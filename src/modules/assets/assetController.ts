@@ -19,8 +19,8 @@ function parseKind(value: unknown): string | undefined {
   return String(value);
 }
 
-function parseType(value: unknown): 'image' | 'video' | undefined {
-  if (value === 'image' || value === 'video') return value;
+function parseType(value: unknown): 'image' | 'video' | 'audio' | undefined {
+  if (value === 'image' || value === 'video' || value === 'audio') return value;
   return undefined;
 }
 
