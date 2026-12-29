@@ -20,3 +20,11 @@ process.env['WORKER_ORPHAN_MS'] = '60000';
 process.env['QUEUE_MAX_ACTIVE_PER_USER'] = '10';
 process.env['UPLOAD_MAX_IMAGE_MB'] = '10';
 process.env['TZ'] = 'America/Sao_Paulo';
+// Isola os testes de configurações locais do API/.env (ex.: Real-ESRGAN apontando
+// para um exe real na máquina): o dotenv não sobrescreve variáveis já definidas.
+process.env['REALESRGAN_EXE'] = '';
+process.env['REALESRGAN_MODELS_DIR'] = '';
+process.env['REALESRGAN_MODEL'] = 'realesrgan-x4plus';
+process.env['LICENSE_PUBLIC_KEY'] = '';
+process.env['LICENSE_ENFORCEMENT'] = 'off';
+process.env['SERVE_FRONT'] = 'false';
