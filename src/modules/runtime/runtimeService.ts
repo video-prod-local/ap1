@@ -33,10 +33,11 @@ export default class RuntimeService {
         engineMode: env.ENGINE_MODE,
         device: env.RUNTIME_DEVICE,
         vramBudgetGb: env.RUNTIME_GPU_VRAM_GB,
+        vramTargetPercent: env.RUNTIME_VRAM_TARGET_PERCENT,
         contextTokens: env.RUNTIME_CONTEXT_TOKENS,
         idleUnloadSec: Math.round(env.RUNTIME_IDLE_UNLOAD_MS / 1000),
         forceTier: env.RUNTIME_FORCE_TIER || null,
-        supportedPipelines: ['sd15', 'sd15-lcm', 'sd-turbo'],
+        supportedPipelines: ['sd15', 'sd15-lcm', 'sd-turbo', 'sdxl', 'animatediff'],
       },
     };
   }

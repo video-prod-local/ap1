@@ -1,0 +1,143 @@
+# SDXL-Turbo — modelo de imagem GRANDE (~6,94 GB em fp16) que entra quantizado.
+# stabilityai/sdxl-turbo (Stability AI Community License; uso comercial permitido
+# para receita anual < US$ 1M — ver LICENSE.md do repo). Pipeline `sdxl`
+# (StableDiffusionXLPipeline: UNet + CLIP-L + OpenCLIP-bigG + VAE), 1–4 passos,
+# CFG 0. Em GPU de 8 GB o plano de memória (alvo 80% da VRAM = 6,4 GB) escolhe
+# automaticamente 8 bits (~3,5 GB) e carrega componente por componente para não
+# estourar a RAM. Sem safety checker/watermarker no runtime.
+id: sdxl-turbo
+name: SDXL-Turbo (1024 px · 1–4 passos · grande)
+kind: image
+status: preview
+licenseTier: open_restricted      # Stability AI Community License
+minVramGb: 6
+tags: [real, imagem, sdxl, grande, rapido, "1024", quantizavel, offline]
+recommended: true
+unfiltered: false
+specialties: ["Alta resolução (SDXL)", "Rápido (1–4 passos)", "Fotorrealismo", "Modelo grande quantizado"]
+recommendation: >
+  Modelo SDXL grande (~6,94 GB fp16, Stability AI Community License) com
+  geração em 1–4 passos (CFG 0) e resolução nativa 1024 px. Em GPU de 8 GB o
+  plano usa até 80% da VRAM (6,4 GB) e o carrega em 8 bits (~3,5 GB), com
+  carga componente por componente (UNet → 8 bits → GPU, depois text encoders)
+  para caber na RAM. Escolha 512/768/1024 px ou dimensões personalizadas.
+  Experimental na RX 580: mais lento que SD 1.5 e ótimo para testes de modelos
+  grandes quantizados.
+speed: medium
+description: >
+  Stable Diffusion XL Turbo (stabilityai/sdxl-turbo) em formato diffusers fp16
+  (18 arquivos, ~6,94 GB, sem safety_checker/checkpoint único): UNet 2,6B +
+  dois text encoders (CLIP-L e OpenCLIP-bigG) + VAE. Rodado pelo pipeline
+  `sdxl` do runtime próprio (torch/diffusers + DirectML/CPU), com quantização
+  weight-only 16/8/4/2/1 bits aplicada a UNet e aos dois text encoders
+  (8 bits ≈ 16 bits visualmente). Em automático o runtime tenta 16 bits
+  (~8,2 GB, não cabe em 80% de 8 GB) e cai para 8 bits (~5,0 GB com ativações,
+  dentro do alvo de 6,4 GB). Texto→imagem; i2i SDXL ainda não suportado.
+prompt:
+  maxChars: 2000
+  supportsNegative: true
+defaultMode: t2i
+
+install:
+  source: huggingface
+  repo: stabilityai/sdxl-turbo
+  revision: main
+  files:
+    - { path: model_index.json, sizeBytes: 685 }
+    - { path: scheduler/scheduler_config.json, sizeBytes: 459 }
+    - { path: text_encoder/config.json, sizeBytes: 565 }
+    - { path: text_encoder/model.fp16.safetensors, sizeBytes: 246144152 }
+    - { path: text_encoder_2/config.json, sizeBytes: 575 }
+    - { path: text_encoder_2/model.fp16.safetensors, sizeBytes: 1389382176 }
+    - { path: tokenizer/merges.txt, sizeBytes: 524619 }
+    - { path: tokenizer/special_tokens_map.json, sizeBytes: 586 }
+    - { path: tokenizer/tokenizer_config.json, sizeBytes: 704 }
+    - { path: tokenizer/vocab.json, sizeBytes: 1059962 }
+    - { path: tokenizer_2/merges.txt, sizeBytes: 524619 }
+    - { path: tokenizer_2/special_tokens_map.json, sizeBytes: 460 }
+    - { path: tokenizer_2/tokenizer_config.json, sizeBytes: 855 }
+    - { path: tokenizer_2/vocab.json, sizeBytes: 1059962 }
+    - { path: unet/config.json, sizeBytes: 1776 }
+    - { path: unet/diffusion_pytorch_model.fp16.safetensors, sizeBytes: 5135149760 }
+    - { path: vae/config.json, sizeBytes: 607 }
+    - { path: vae/diffusion_pytorch_model.fp16.safetensors, sizeBytes: 167335342 }
+  notes: Arquivos fp16 do formato diffusers (18 arquivos, ~6,94 GB); sem safety_checker; UNet 5,1 GB + text encoders 1,6 GB + VAE 0,17 GB.
+
+runtime:
+  pipeline: sdxl
+  precision: fp16
+
+params:
+  - name: aspectRatio
+    label: Proporção
+    type: enum
+    options: ["1:1", "16:9", "9:16", "4:3", "3:4"]
+    default: "1:1"
+    ui: aspect
+  - name: resolution
+    label: Qualidade
+    type: enum
+    options: ["512", "768", "1024"]
+    labels:
+      "512": Rascunho (512)
+      "768": Rápido (768)
+      "1024": Padrão (1024)
+    default: "768"
+    ui: segmented
+  - name: steps
+    label: Passos
+    type: int
+    min: 1
+    max: 4
+    default: 2
+    ui: slider
+    group: advanced
+  - name: guidance
+    label: Aderência ao prompt (CFG)
+    type: float
+    min: 0
+    max: 2
+    step: 0.5
+    default: 0
+    ui: slider
+    group: advanced
+    description: SDXL-Turbo funciona com CFG 0 (sem negative prompt).
+  - name: seed
+    label: Seed
+    type: seed
+    group: advanced
+    description: Vazio = aleatória
+  - name: quantization
+    label: Memória (quantização)
+    type: enum
+    options: ["auto", "16", "8", "4", "2", "1"]
+    labels:
+      auto: Automático (melhor que couber)
+      "16": "16 bits (fp16 — ~8,2 GB, não cabe em 80% de 8 GB)"
+      "8": "8 bits (recomendado — ~3,5 GB de pesos)"
+      "4": "4 bits (experimental — qualidade menor)"
+      "2": "2 bits (experimental — ruído)"
+      "1": "1 bit (experimental — ruído)"
+    default: auto
+    group: advanced
+    description: Em automático o modelo grande entra em 8 bits para caber em até 80% da VRAM.
+  - name: contextTokens
+    label: Contexto (tokens)
+    type: int
+    min: 256
+    max: 8192
+    ui: slider
+    group: advanced
+    description: Orçamento do plano de memória (padrão RUNTIME_CONTEXT_TOKENS no .env); contexto em arquivo.
+
+modes:
+  - id: t2i
+    label: Texto para imagem
+    media: []
+
+routes:
+  - provider: local
+    modes:
+      t2i: { task: txt2img }
+    eta: "40 + steps * 4 * (width * height) / 589824"
+    timeoutSec: 1800

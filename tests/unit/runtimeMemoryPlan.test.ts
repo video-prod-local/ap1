@@ -36,7 +36,7 @@ class CpuDevice:
     type = "cpu"
 device = DummyDevice() if args["device"] == "dml" else CpuDevice()
 # Pesos fp16 do DreamShaper 8 (2.134.195.192 bytes) passados como override (sem criar arquivo).
-info = rt.build_plan(dict(args["job"], modelDir="ignorado"), args["vram"], args["ram"], device, "Dummy", weights_override=2134195192)
+info = rt.build_plan(dict(args["job"], modelDir="ignorado"), args["vram"], args["ram"], device, "Dummy", weights_override=args.get("weights", 2134195192))
 print(json.dumps({
   "candidates": [[c["bits"], c["tier"]] for c in info["candidates"]],
   "rejected": [[c["bits"], c["tier"]] for c in info["rejected"]],
@@ -165,3 +165,54 @@ function rtSafePlan(total: number): number {
   const overlaps = Array.from({ length: segments - 1 }, (_, i) => Math.max(0, Math.min(15, base + (i < extra ? 1 : 0))));
   return segments * 16 - overlaps.reduce((sum, value) => sum + value, 0);
 }
+
+test('plano de memória: orçamento de VRAM respeita RUNTIME_VRAM_TARGET_PERCENT (padrão 80%)', opts, () => {
+  const code = `
+import json, os, sys
+sys.path.insert(0, ${JSON.stringify(SCRIPT)})
+import estudio_runtime as rt
+class DummyDevice:
+    type = "dml"
+os.environ["ESTUDIO_GPU_VRAM_GB"] = "8"
+os.environ.pop("ESTUDIO_VRAM_TARGET_PERCENT", None)
+default_budget = rt.vram_budget_bytes(DummyDevice())
+os.environ["ESTUDIO_VRAM_TARGET_PERCENT"] = "100"
+full_budget = rt.vram_budget_bytes(DummyDevice())
+os.environ["ESTUDIO_VRAM_TARGET_PERCENT"] = "70"
+low_budget = rt.vram_budget_bytes(DummyDevice())
+os.environ["ESTUDIO_VRAM_TARGET_PERCENT"] = "5"
+clamped_budget = rt.vram_budget_bytes(DummyDevice())
+print(json.dumps([default_budget, full_budget, low_budget, clamped_budget]))
+`;
+  const result = spawnSync('python', ['-c', code], { encoding: 'utf-8', timeout: 15000 });
+  assert.equal(result.status, 0, result.stderr);
+  const [defaultBudget, fullBudget, lowBudget, clampedBudget] = JSON.parse(result.stdout.trim()) as number[];
+  assert.equal(defaultBudget, Math.floor(8 * 0.8 * GB));
+  assert.equal(fullBudget, 8 * GB);
+  assert.equal(lowBudget, Math.floor(8 * 0.7 * GB));
+  assert.equal(clampedBudget, Math.floor(8 * 0.3 * GB)); // mínimo 30%
+});
+
+test('plano de memória: modelo grande (SDXL ~6,94 GB) entra em 8 bits na GPU dentro de 80% de 8 GB', opts, () => {
+  const SDXL_WEIGHTS = 6944000000;
+  const out = runPlan({ job: MODEL, vram: Math.floor(8 * 0.8 * GB), ram: 10 * GB, device: 'dml', weights: SDXL_WEIGHTS });
+  // 16 bits não cabe em 6,4 GB (8,2 GB necessários); 8 bits cabe (~4,8 GB) e é a primeira opção
+  assert.deepEqual(out.candidates[0], [8, 'gpu_full']);
+  assert.equal(out.rejected.some(([bits, tier]: [number, string]) => bits === 16 && tier === 'gpu_full'), true);
+  assert.ok(out.candidates.some(([bits, tier]: [number, string]) => bits === 8 && tier === 'gpu_full'));
+  assert.ok(out.candidates.some(([bits, tier]: [number, string]) => bits === 4 && tier === 'gpu_full'));
+  // Com orçamento de 100% (8 GB) o 16 bits (~7,72 GiB de plano) caberia; é o alvo de
+  // 80% (6,4 GB) que força o modelo grande a entrar quantizado em 8 bits.
+  const full = runPlan({ job: MODEL, vram: 8 * GB, ram: 10 * GB, device: 'dml', weights: SDXL_WEIGHTS });
+  assert.deepEqual(full.candidates[0], [16, 'gpu_full']);
+  // E em 6,4 GB (80% de 8 GB) o 16 bits é explicitamente rejeitado
+  assert.equal(out.rejected.some(([bits, tier]: [number, string]) => bits === 16 && tier === 'gpu_full'), true);
+
+  // SDXL quantizado carrega componente por componente: com RAM apertada (8 GB disponíveis →
+  // orçamento 6,8 GiB) o 8 bits ainda cabe (pico ~5,5 GiB), enquanto o 16 bits não cabe.
+  const tightRam = runPlan({ job: { modelDir: '', quantization: 'auto', pipeline: 'sdxl' }, vram: Math.floor(8 * 0.8 * GB), ram: 8 * GB, device: 'dml', weights: SDXL_WEIGHTS });
+  assert.deepEqual(tightRam.candidates[0], [8, 'gpu_full']);
+  // Mesmo modelo sem o pipeline sdxl (carregaria o pipeline inteiro em fp16) seria rejeitado por RAM
+  const genericTight = runPlan({ job: { modelDir: '', quantization: 'auto', pipeline: 'sd15' }, vram: Math.floor(8 * 0.8 * GB), ram: 8 * GB, device: 'dml', weights: SDXL_WEIGHTS });
+  assert.equal(genericTight.candidates.some(([bits, tier]: [number, string]) => bits === 8 && tier === 'gpu_full'), false);
+});

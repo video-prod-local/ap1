@@ -1,0 +1,142 @@
+# Juggernaut XL v9 — modelo de imagem GRANDE (~6,94 GB fp16) da comunidade (SDXL).
+# RunDiffusion/Juggernaut-XL-v9 (CreativeML OpenRAIL-M; 574k downloads no HF):
+# SDXL fotorrealista em formato diffusers fp16 (18 arquivos, sem safety_checker
+# no runtime). Com 20–25 passos e CFG 4–7 é mais lento que SD 1.5; em GPU de
+# 8 GB entra quantizado em 8 bits (~3,5 GB de pesos, plano dentro de 80% da
+# VRAM = 6,4 GB) com carga componente por componente. Sem filtro de conteúdo
+# embutido — uso responsável (18+, legal e consentido).
+id: juggernaut-xl-v9
+name: Juggernaut XL v9 (SDXL comunidade — grande, sem filtro)
+kind: image
+status: preview
+licenseTier: open_restricted      # CreativeML OpenRAIL-M
+minVramGb: 6
+tags: [real, imagem, sdxl, grande, comunidade, sem-filtro, fotorrealismo, quantizavel, offline]
+recommended: false
+unfiltered: true
+specialties: ["Fotorrealismo SDXL", "Retratos e cenas realistas", "Modelo grande quantizado", "Comunidade (sem filtro)"]
+recommendation: >
+  SDXL comunitário fotorrealista (~6,94 GB fp16, CreativeML OpenRAIL-M, 574k
+  downloads). Em GPU de 8 GB é carregado automaticamente em 8 bits (~3,5 GB de
+  pesos; alvo de 80% da VRAM = 6,4 GB) com carga componente por componente.
+  Qualidade alta em 1024 px com ~20–25 passos e CFG 4–7 — bem mais lento que
+  SD 1.5 na RX 580; use 768/1024 px ou dimensões personalizadas. Sem filtro de
+  conteúdo no runtime: use com responsabilidade (maiores de 18 anos, conteúdo
+  legal e consentido; não gere pessoas reais sem consentimento).
+speed: slow
+description: >
+  Juggernaut XL v9 (RunDiffusion/Juggernaut-XL-v9), fine-tune SDXL da comunidade
+  voltado a fotorrealismo, em formato diffusers fp16 (18 arquivos, ~6,94 GB):
+  UNet 2,6B + CLIP-L + OpenCLIP-bigG + VAE. Executado pelo pipeline `sdxl` do
+  runtime próprio com quantização weight-only (16/8/4/2/1 bits) em UNet e nos
+  dois text encoders; em 8 GB de VRAM o plano escolhe 8 bits (~3,5 GB) para
+  caber em até 80% da VRAM. Texto→imagem; i2i SDXL ainda não suportado. O
+  modelo não tem filtro de conteúdo ativo — a responsabilidade pelo conteúdo
+  gerado é de quem opera o estúdio (uso adulto, legal e consentido; proibido
+  conteúdo com menores ou pessoas reais sem consentimento).
+prompt:
+  maxChars: 2000
+  supportsNegative: true
+defaultMode: t2i
+
+install:
+  source: huggingface
+  repo: RunDiffusion/Juggernaut-XL-v9
+  revision: main
+  files:
+    - { path: model_index.json, sizeBytes: 667 }
+    - { path: scheduler/scheduler_config.json, sizeBytes: 496 }
+    - { path: text_encoder/config.json, sizeBytes: 565 }
+    - { path: text_encoder/model.fp16.safetensors, sizeBytes: 246144152 }
+    - { path: text_encoder_2/config.json, sizeBytes: 575 }
+    - { path: text_encoder_2/model.fp16.safetensors, sizeBytes: 1389382176 }
+    - { path: tokenizer/merges.txt, sizeBytes: 524619 }
+    - { path: tokenizer/special_tokens_map.json, sizeBytes: 588 }
+    - { path: tokenizer/tokenizer_config.json, sizeBytes: 705 }
+    - { path: tokenizer/vocab.json, sizeBytes: 1059962 }
+    - { path: tokenizer_2/merges.txt, sizeBytes: 524619 }
+    - { path: tokenizer_2/special_tokens_map.json, sizeBytes: 462 }
+    - { path: tokenizer_2/tokenizer_config.json, sizeBytes: 856 }
+    - { path: tokenizer_2/vocab.json, sizeBytes: 1059962 }
+    - { path: unet/config.json, sizeBytes: 1778 }
+    - { path: unet/diffusion_pytorch_model.fp16.safetensors, sizeBytes: 5135149760 }
+    - { path: vae/config.json, sizeBytes: 607 }
+    - { path: vae/diffusion_pytorch_model.fp16.safetensors, sizeBytes: 167335342 }
+  notes: Arquivos fp16 do formato diffusers (18 arquivos, ~6,94 GB); sem safety_checker/checkpoint único.
+
+runtime:
+  pipeline: sdxl
+  precision: fp16
+
+params:
+  - name: aspectRatio
+    label: Proporção
+    type: enum
+    options: ["1:1", "16:9", "9:16", "4:3", "3:4"]
+    default: "1:1"
+    ui: aspect
+  - name: resolution
+    label: Qualidade
+    type: enum
+    options: ["768", "1024"]
+    labels:
+      "768": Rápido (768)
+      "1024": Padrão (1024)
+    default: "1024"
+    ui: segmented
+  - name: steps
+    label: Passos
+    type: int
+    min: 10
+    max: 30
+    default: 20
+    ui: slider
+    group: advanced
+  - name: guidance
+    label: Aderência ao prompt (CFG)
+    type: float
+    min: 2
+    max: 10
+    step: 0.5
+    default: 6
+    ui: slider
+    group: advanced
+  - name: seed
+    label: Seed
+    type: seed
+    group: advanced
+    description: Vazio = aleatória
+  - name: quantization
+    label: Memória (quantização)
+    type: enum
+    options: ["auto", "16", "8", "4", "2", "1"]
+    labels:
+      auto: Automático (melhor que couber)
+      "16": "16 bits (fp16 — ~8,2 GB, não cabe em 80% de 8 GB)"
+      "8": "8 bits (recomendado — ~3,5 GB de pesos)"
+      "4": "4 bits (experimental — qualidade menor)"
+      "2": "2 bits (experimental — ruído)"
+      "1": "1 bit (experimental — ruído)"
+    default: auto
+    group: advanced
+    description: Em automático o modelo grande entra em 8 bits para caber em até 80% da VRAM.
+  - name: contextTokens
+    label: Contexto (tokens)
+    type: int
+    min: 256
+    max: 8192
+    ui: slider
+    group: advanced
+    description: Orçamento do plano de memória (padrão RUNTIME_CONTEXT_TOKENS no .env); contexto em arquivo.
+
+modes:
+  - id: t2i
+    label: Texto para imagem
+    media: []
+
+routes:
+  - provider: local
+    modes:
+      t2i: { task: txt2img }
+    eta: "60 + steps * 4 * (width * height) / 589824"
+    timeoutSec: 2400

@@ -6,7 +6,9 @@ import path from 'node:path';
 
 process.env['ENVIRONMENT'] = 'test';
 process.env['DATA_FILE'] = ':memory:';
-process.env['STORAGE_DIR'] = path.join(os.tmpdir(), 'estudio-local-tests', String(process.pid));
+// Pasta única por execução (pid + timestamp): evita herdar arquivos de contexto
+// de execuções anteriores quando o Windows reutiliza um PID.
+process.env['STORAGE_DIR'] = path.join(os.tmpdir(), 'estudio-local-tests', `${process.pid}-${Date.now()}`);
 process.env['ENGINE_MODE'] = 'mock';
 // Por padrão os testes usam o caminho de job único (runtime fake por arquivo);
 // os testes do pool de modelos carregados ligam RUNTIME_POOL_ENABLED explicitamente.

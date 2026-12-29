@@ -1,0 +1,73 @@
+# Josiefied Qwen2.5 0.5B Instruct Abliterated — LLM local SEM FILTRO (comunidade).
+# Variante "abliterated" (sem as direções de recusa) do Qwen2.5 0.5B Instruct
+# (Apache-2.0), no mesmo formato transformers e no mesmo runtime/estudio_llm.py
+# (CPU). Usado pelos Projetos (roteiro/QA) e por "Melhorar prompt" quando
+# LLM_MODEL=josiefied-qwen2.5-0.5b-abliterated no API/.env — o modelo tende a
+# atender pedidos que o Instruct original recusaria. Conteúdo gerado é
+# responsabilidade do usuário (uso adulto, legal e consentido).
+id: josiefied-qwen2.5-0.5b-abliterated
+name: Josiefied Qwen2.5 0.5B Abliterated (LLM sem filtro)
+kind: text
+status: active
+licenseTier: open_permissive      # Apache-2.0 (derivado do Qwen2.5-0.5B-Instruct)
+minVramGb: 0
+tags: [real, llm, texto, sem-filtro, abliterated, comunidade, roteiro, qa, projetos, cpu, offline]
+recommended: false
+unfiltered: true
+specialties: ["Roteiro sem recusa", "QA sem recusa", "Prompts adultos (18+)", "Texto"]
+recommendation: >
+  Versão "abliterated" do Qwen2.5 0.5B Instruct (~1,26 GB, Apache-2.0) que
+  atende pedidos que o Instruct original costuma recusar. Roda em CPU pelo
+  mesmo runtime de LLM (mesma velocidade ~6 tok/s). Para usar nos Projetos e
+  no “Melhorar prompt”, instale pelo Explorador e ajuste
+  LLM_MODEL=josiefied-qwen2.5-0.5b-abliterated (e QA_MODE=local se quiser QA
+  por ele) no API/.env, reiniciando a API. Sem filtro de conteúdo: use com
+  responsabilidade (maiores de 18 anos, conteúdo legal e consentido).
+speed: medium
+description: >
+  Modelo de linguagem da comunidade derivado do Qwen2.5 0.5B Instruct pelo
+  método abliteration (remoção das direções de recusa do modelo), distribuído
+  em formato transformers (9 arquivos, ~1,26 GB). Não aparece no Gerador nem
+  entra no pool de modelos carregados: é usado sob demanda pelos Projetos
+  (roteiro/QA) e por “Melhorar prompt” quando configurado como LLM_MODEL.
+  Não possui filtro de conteúdo embutido — a responsabilidade pelo conteúdo
+  gerado é de quem opera o estúdio (uso adulto, legal e consentido; não gere
+  conteúdo com menores, pessoas reais sem consentimento ou ilegal).
+prompt:
+  maxChars: 4000
+  supportsNegative: false
+defaultMode: chat
+
+install:
+  source: huggingface
+  repo: Goekdeniz-Guelmez/Josiefied-Qwen2.5-0.5B-Instruct-abliterated-v1
+  revision: main
+  files:
+    - { path: added_tokens.json, sizeBytes: 605 }
+    - { path: config.json, sizeBytes: 769 }
+    - { path: generation_config.json, sizeBytes: 242 }
+    - { path: merges.txt, sizeBytes: 1671853 }
+    - { path: model.safetensors, sizeBytes: 1260367448 }
+    - { path: special_tokens_map.json, sizeBytes: 496 }
+    - { path: tokenizer.json, sizeBytes: 11422060 }
+    - { path: tokenizer_config.json, sizeBytes: 9243 }
+    - { path: vocab.json, sizeBytes: 2776833 }
+  notes: Pesos safetensors (~1,26 GB) + tokenizer; carregado em fp32 na CPU (~2,5 GB de RAM).
+
+runtime:
+  pipeline: llm
+  precision: fp16
+
+params: []
+
+modes:
+  - id: chat
+    label: Roteiro e QA (projetos) — sem filtro
+    media: []
+
+routes:
+  - provider: local
+    modes:
+      chat: { task: llm }
+    eta: "10 + 0.08 * textChars"
+    timeoutSec: 600

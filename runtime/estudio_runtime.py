@@ -57,7 +57,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 GB = 1024 ** 3
-SUPPORTED_PIPELINES = ("sd15", "sd15-lcm", "sd-turbo", "animatediff")
+SUPPORTED_PIPELINES = ("sd15", "sd15-lcm", "sd-turbo", "sdxl", "animatediff")
 
 _REQ_ID = None
 
@@ -186,14 +186,24 @@ def pick_device(torch):
 
 
 def vram_budget_bytes(device):
-    """Orçamento de VRAM em bytes (ESTUDIO_GPU_VRAM_GB; 0 = desconhecido)."""
+    """Orçamento de VRAM em bytes para o plano de memória.
+
+    ESTUDIO_GPU_VRAM_GB = VRAM total da GPU (0 = desconhecido).
+    ESTUDIO_VRAM_TARGET_PERCENT = quanto da VRAM o plano pode ocupar (padrão 80%,
+    deixando ~20% de folga para ativações/picos e o restante do sistema).
+    """
     try:
         vram_gb = float(os.environ.get("ESTUDIO_GPU_VRAM_GB", "8") or 8)
     except ValueError:
         vram_gb = 8.0
+    try:
+        target_percent = float(os.environ.get("ESTUDIO_VRAM_TARGET_PERCENT", "80") or 80)
+    except ValueError:
+        target_percent = 80.0
+    target_percent = max(30.0, min(100.0, target_percent))
     if device.type == "cpu" or vram_gb <= 0:
         return None
-    return int(vram_gb * GB)
+    return int(vram_gb * (target_percent / 100.0) * GB)
 
 
 # --- Plano de memória (LM Studio-like) ---------------------------------------
@@ -229,20 +239,27 @@ TIER_LABELS = {
 }
 
 
-def estimate_need(bits, tier, weights_fp16, context_bytes):
+def estimate_need(bits, tier, weights_fp16, context_bytes, pipeline=None):
     """Estimativa conservadora (bytes) de memória para um plano (bits, tier) -> (vram, ram)."""
     w = estimate_quantized_bytes(weights_fp16, bits)
     gpu_overhead = int(1.25 * GB)
     cpu_overhead = int(1.0 * GB)
+    # SDXL quantizado carrega componente por componente (UNet ~74% dos pesos fp16 →
+    # quantiza → GPU; depois CLIP-L e OpenCLIP-bigG separados): o pico de RAM é o
+    # do maior componente (~76% dos pesos fp16) + overhead, não o pipeline inteiro.
+    sdxl_component_peak = int(weights_fp16 * 0.76) + int(0.6 * GB) + context_bytes
     if tier == "gpu_full":
         # A VRAM precisa dos pesos já quantizados + ativações; a RAM precisa do
         # pico de carga (fp16 é carregado/quantizado em CPU antes de ir para a GPU).
+        if pipeline == "sdxl" and bits < 16:
+            return w + gpu_overhead + context_bytes, sdxl_component_peak
         return w + gpu_overhead + context_bytes, weights_fp16 + int(0.75 * GB) + context_bytes
     if tier == "gpu_partial":
         # TE (~12%) + UNet (~81%) quantizados na GPU; VAE (~7%) fp32 na CPU (~0,33 GB).
         vram = int(w * 0.93) + int(1.05 * GB) + context_bytes
-        ram = weights_fp16 + int(1.0 * GB) + context_bytes
-        return vram, ram
+        if pipeline == "sdxl" and bits < 16:
+            return vram, sdxl_component_peak
+        return vram, weights_fp16 + int(1.0 * GB) + context_bytes
     if tier == "gpu_blocks":
         # Um bloco do UNet por vez na GPU (~0.45 GB); pesos ficam na RAM (inclui o
         # pico de carga em fp16 antes de quantizar).
@@ -316,7 +333,7 @@ def build_plan(job, vram_bytes, ram_avail_bytes, device, device_name_str, weight
     candidates = []
     rejected = []
     for bits, tier in ordered:
-        need_vram, need_ram = estimate_need(bits, tier, weights_fp16, context_bytes)
+        need_vram, need_ram = estimate_need(bits, tier, weights_fp16, context_bytes, pipeline=pipeline)
         if fits(need_vram, need_ram):
             candidates.append({"bits": bits, "tier": tier, "need_vram": need_vram, "need_ram": need_ram})
         else:
@@ -403,6 +420,82 @@ def load_with_variants(model_dir, dtype, torch):
         except Exception as exc:  # noqa: BLE001
             last_error = exc
     raise last_error if last_error else RuntimeError("Não foi possível carregar o modelo.")
+
+
+def load_sdxl_with_variants(model_dir, dtype, torch):
+    """Carrega SDXL (StableDiffusionXLPipeline) sem safety checker (16 bits / não quantizado)."""
+    from diffusers import StableDiffusionXLPipeline
+
+    last_error = None
+    for variant in ("fp16", None):
+        kwargs = dict(torch_dtype=dtype, local_files_only=True, low_cpu_mem_usage=False, add_watermarker=False)
+        if variant:
+            kwargs["variant"] = variant
+        try:
+            return StableDiffusionXLPipeline.from_pretrained(model_dir, **kwargs)
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+    raise last_error if last_error else RuntimeError("Não foi possível carregar o pipeline SDXL.")
+
+
+def load_sdxl_quantized(model_dir, dtype, torch, bits, move_device=None):
+    """Carrega SDXL (fp16) componente por componente, quantiza e já move para a GPU.
+
+    Carregar o pipeline inteiro em fp16 de uma vez (~6,9 GB de pesos) estouraria a
+    RAM em máquinas de 14 GB. Aqui o UNet (~5,1 GB fp16) é carregado, quantizado
+    (8 bits ≈ 2,6 GB) e movido para a GPU antes de carregar os text encoders — o
+    pico de RAM cai para ~5,5 GB. Devolve (pipe, camadas_quantizadas).
+    """
+    import gc
+
+    from diffusers import StableDiffusionXLPipeline, UNet2DConditionModel
+    from transformers import CLIPTextModel, CLIPTextModelWithProjection
+    import estudio_quant
+
+    last_error = None
+    for variant in ("fp16", None):
+        unet = None
+        te1 = None
+        te2 = None
+        try:
+            kwargs = dict(torch_dtype=dtype, local_files_only=True, low_cpu_mem_usage=False)
+            if variant:
+                kwargs["variant"] = variant
+            q_layers = 0
+            unet = UNet2DConditionModel.from_pretrained(model_dir, subfolder="unet", **kwargs)
+            q_layers += estudio_quant.quantize_model(unet, bits)
+            if move_device is not None:
+                unet.to(move_device)
+            te1 = CLIPTextModel.from_pretrained(model_dir, subfolder="text_encoder", **kwargs)
+            q_layers += estudio_quant.quantize_model(te1, bits)
+            if move_device is not None:
+                te1.to(move_device)
+            te2 = CLIPTextModelWithProjection.from_pretrained(model_dir, subfolder="text_encoder_2", **kwargs)
+            q_layers += estudio_quant.quantize_model(te2, bits)
+            if move_device is not None:
+                te2.to(move_device)
+            pipe_kwargs = dict(
+                unet=unet,
+                text_encoder=te1,
+                text_encoder_2=te2,
+                torch_dtype=dtype,
+                local_files_only=True,
+                low_cpu_mem_usage=False,
+                add_watermarker=False,
+            )
+            if variant:
+                pipe_kwargs["variant"] = variant
+            pipe = StableDiffusionXLPipeline.from_pretrained(model_dir, **pipe_kwargs)
+            return pipe, q_layers
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+            for obj in (te2, te1, unet):
+                try:
+                    del obj
+                except Exception:  # noqa: BLE001
+                    pass
+            gc.collect()
+    raise last_error if last_error else RuntimeError("Não foi possível carregar o pipeline SDXL quantizado.")
 
 
 def load_animatediff(model_dir, dtype, torch):
@@ -553,6 +646,19 @@ def configure_scheduler(pipe, pipeline):
                 return "EulerDiscreteScheduler"
             except Exception:  # noqa: BLE001
                 raise PlanError("Não foi possível configurar o scheduler do SD-Turbo: %s" % str(exc)[:200], memory_related=False)
+    if pipeline == "sdxl":
+        # SDXL-Turbo (model_index com EulerAncestral) usa spacing "trailing";
+        # SDXL base/Juggernaut (EulerDiscrete) também usa "trailing".
+        try:
+            from diffusers import EulerAncestralDiscreteScheduler, EulerDiscreteScheduler
+
+            if pipe.scheduler.__class__.__name__ == "EulerAncestralDiscreteScheduler":
+                pipe.scheduler = EulerAncestralDiscreteScheduler.from_config(pipe.scheduler.config, timestep_spacing="trailing")
+                return "EulerAncestralDiscreteScheduler"
+            pipe.scheduler = EulerDiscreteScheduler.from_config(pipe.scheduler.config, timestep_spacing="trailing")
+            return "EulerDiscreteScheduler"
+        except Exception as exc:  # noqa: BLE001
+            raise PlanError("Não foi possível configurar o scheduler do SDXL: %s" % str(exc)[:200], memory_related=False)
     # sd15 (e fallback): DPM++ multistep com karras
     from diffusers import DPMSolverMultistepScheduler
 
@@ -685,12 +791,23 @@ def create_loaded(job, plan, torch, device, device_name_str, torch_directml, inf
     dtype = torch.float32 if use_cpu else torch.float16
     started = time.time()
     pipe = None
+    pre_quantized = False
+    pre_quantized_layers = 0
     progress(6, "Carregando o modelo (plano: %s · %d bits)…" % (TIER_LABELS.get(tier, tier), bits))
 
     try:
         try:
             if pipeline == "animatediff":
                 pipe = load_animatediff(model_dir, dtype, torch)
+            elif pipeline == "sdxl" and bits < 16 and not use_cpu:
+                # SDXL quantizado: carrega componente por componente (UNet → quantiza → GPU,
+                # depois os text encoders) para não estourar a RAM no pico de carga.
+                pipe, pre_quantized_layers = load_sdxl_quantized(
+                    model_dir, dtype, torch, bits, move_device=device if tier in ("gpu_full", "gpu_partial") else None
+                )
+                pre_quantized = True
+            elif pipeline == "sdxl":
+                pipe = load_sdxl_with_variants(model_dir, dtype, torch)
             else:
                 pipe = load_with_variants(model_dir, dtype, torch)
         except PlanError:
@@ -698,19 +815,21 @@ def create_loaded(job, plan, torch, device, device_name_str, torch_directml, inf
         except Exception as exc:  # noqa: BLE001
             raise PlanError("Falha ao carregar o modelo: %s" % str(exc)[:300], memory_related=is_memory_error(exc))
 
-        quantized_layers = 0
-        if bits < 16:
+        quantized_layers = pre_quantized_layers if pre_quantized else 0
+        if bits < 16 and not pre_quantized:
             import estudio_quant
 
             quantized_layers += estudio_quant.quantize_model(pipe.unet, bits)
-            if getattr(pipe, "text_encoder", None) is not None:
-                quantized_layers += estudio_quant.quantize_model(pipe.text_encoder, bits)
-            log("Quantização %d bits aplicada em %d camadas (UNet + text encoder)." % (bits, quantized_layers))
+            for encoder_attr in ("text_encoder", "text_encoder_2"):
+                encoder = getattr(pipe, encoder_attr, None)
+                if encoder is not None:
+                    quantized_layers += estudio_quant.quantize_model(encoder, bits)
+            log("Quantização %d bits aplicada em %d camadas (UNet + text encoder(s))." % (bits, quantized_layers))
 
         scheduler_name = configure_scheduler(pipe, pipeline)
 
         slice_methods = ("enable_attention_slicing", "enable_vae_slicing")
-        if pipeline == "animatediff":
+        if pipeline in ("animatediff", "sdxl"):
             slice_methods = ("enable_attention_slicing", "enable_vae_slicing", "enable_vae_tiling")
         for method in slice_methods:
             try:
@@ -1063,6 +1182,8 @@ def generate_with_entry(entry, job, torch, device, torch_directml, context_entri
 
     run_pipe = pipe
     if task == "img2img":
+        if pipeline == "sdxl":
+            raise PlanError("Imagem para imagem (i2i) com SDXL ainda não é suportado — use texto para imagem.", memory_related=False)
         run_pipe = StableDiffusionImg2ImgPipeline.from_pipe(pipe)
         if tier == "gpu_partial" and device.type != "cpu":
             override_execution_device(run_pipe, device)
@@ -1139,7 +1260,12 @@ def generate_with_entry(entry, job, torch, device, torch_directml, context_entri
             latents_cpu = latents.detach().to(device="cpu", dtype=torch.float32)
             latents_vae = latents_cpu.to(device=vae_device, dtype=vae_dtype) / vae.config.scaling_factor
             image_tensor = vae.decode(latents_vae, return_dict=False)[0].detach().float()
-            images = pipe.image_processor.postprocess(image_tensor, output_type="pil")
+            image_processor = getattr(pipe, "image_processor", None)
+            if image_processor is None:
+                from diffusers.image_processor import VaeImageProcessor
+
+                image_processor = VaeImageProcessor()
+            images = image_processor.postprocess(image_tensor, output_type="pil")
         result = images[0]
 
         progress(94, "Salvando o resultado…")

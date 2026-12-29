@@ -16,7 +16,7 @@ import type { GenerationKind } from '../enums/generation.ts';
 export type UnavailableReason = 'DISABLED' | 'PROVIDER_MISMATCH' | 'VRAM_INSUFFICIENT' | 'MISSING_WEIGHTS' | 'PIPELINE_UNSUPPORTED';
 
 /** Pipelines de imagem que o runtime local (Python/diffusers) executa hoje. */
-export const IMAGE_LOCAL_PIPELINES = ['sd15', 'sd15-lcm', 'sd-turbo'] as const;
+export const IMAGE_LOCAL_PIPELINES = ['sd15', 'sd15-lcm', 'sd-turbo', 'sdxl'] as const;
 /** Pipelines de vídeo (AnimateDiff-Lightning sobre SD 1.5 no runtime local). */
 export const VIDEO_LOCAL_PIPELINES = ['animatediff'] as const;
 /** Pipelines de áudio (narração TTS local: Piper e Kokoro ONNX em CPU). */
@@ -314,11 +314,34 @@ function roundEven(value: number): number {
   return Math.max(2, Math.round(value / 2) * 2);
 }
 
+/** Dimensões personalizadas de imagem (px): múltiplos de 8, entre 64 e 2048. */
+export const IMAGE_CUSTOM_MIN_SIDE = 64;
+export const IMAGE_CUSTOM_MAX_SIDE = 2048;
+export const IMAGE_CUSTOM_STEP = 8;
+
+function roundToStep(value: number, step: number): number {
+  return Math.max(step, Math.round(value / step) * step);
+}
+
 /** Deriva width/height/fps/frames/durationSec a partir dos parâmetros normalizados. */
 export function resolveSize(model: ModelSpec, params: Record<string, unknown>): ResolvedValues {
   const resolved: ResolvedValues = {};
+  const customWidth = params['width'];
+  const customHeight = params['height'];
   const aspectRaw = params['aspectRatio'];
-  if (typeof aspectRaw === 'string' && ASPECT_RATIOS[aspectRaw]) {
+  if (
+    model.kind === 'image' &&
+    typeof customWidth === 'number' &&
+    typeof customHeight === 'number' &&
+    Number.isFinite(customWidth) &&
+    Number.isFinite(customHeight) &&
+    customWidth > 0 &&
+    customHeight > 0
+  ) {
+    // Dimensões personalizadas de imagem têm precedência sobre proporção + qualidade.
+    resolved.width = roundEven(customWidth);
+    resolved.height = roundEven(customHeight);
+  } else if (typeof aspectRaw === 'string' && ASPECT_RATIOS[aspectRaw]) {
     const ratio = ASPECT_RATIOS[aspectRaw] as [number, number];
     const [rw, rh] = ratio;
     if (model.kind === 'image') {
@@ -498,7 +521,44 @@ export function planGeneration(input: PlanInput): PlanResult {
   ) {
     rawParams['contextTokens'] = env.RUNTIME_CONTEXT_TOKENS;
   }
+  // Dimensões personalizadas de imagem (params.width/height em px): valem só para
+  // modelos de imagem, exigem os dois valores e têm precedência sobre proporção + qualidade.
+  const customWidthRaw = rawParams['width'];
+  const customHeightRaw = rawParams['height'];
+  const hasCustomWidth = customWidthRaw !== undefined && customWidthRaw !== null && String(customWidthRaw).trim() !== '';
+  const hasCustomHeight = customHeightRaw !== undefined && customHeightRaw !== null && String(customHeightRaw).trim() !== '';
+  delete rawParams['width'];
+  delete rawParams['height'];
+  let customWidth: number | null = null;
+  let customHeight: number | null = null;
+  if (hasCustomWidth || hasCustomHeight) {
+    if (model.kind !== 'image') {
+      warnings.push('Largura/altura personalizadas só valem para imagem — o vídeo usa proporção + qualidade.');
+    } else if (!hasCustomWidth || !hasCustomHeight) {
+      warnings.push('Informe largura e altura juntas para usar dimensões personalizadas — usando proporção + qualidade.');
+    } else {
+      const widthNumber = Number(customWidthRaw);
+      const heightNumber = Number(customHeightRaw);
+      if (!Number.isFinite(widthNumber) || !Number.isFinite(heightNumber)) {
+        warnings.push('Dimensões personalizadas inválidas — usando proporção + qualidade.');
+      } else {
+        const clampedWidth = Math.min(IMAGE_CUSTOM_MAX_SIDE, Math.max(IMAGE_CUSTOM_MIN_SIDE, Math.round(widthNumber)));
+        const clampedHeight = Math.min(IMAGE_CUSTOM_MAX_SIDE, Math.max(IMAGE_CUSTOM_MIN_SIDE, Math.round(heightNumber)));
+        customWidth = roundToStep(clampedWidth, IMAGE_CUSTOM_STEP);
+        customHeight = roundToStep(clampedHeight, IMAGE_CUSTOM_STEP);
+        if (customWidth !== widthNumber || customHeight !== heightNumber) {
+          warnings.push(
+            `Dimensões ajustadas para ${customWidth}×${customHeight} px (múltiplos de ${IMAGE_CUSTOM_STEP}, entre ${IMAGE_CUSTOM_MIN_SIDE} e ${IMAGE_CUSTOM_MAX_SIDE}).`,
+          );
+        }
+      }
+    }
+  }
   const params = normalizeParams(model, rawParams, warnings);
+  if (customWidth !== null && customHeight !== null) {
+    params['width'] = customWidth;
+    params['height'] = customHeight;
+  }
   const resolved = resolveSize(model, params);
   const etaVars: Record<string, unknown> = { ...params, ...resolved, textChars: (input.prompt ?? '').length };
   const etaSec = evaluateEta(route.eta, etaVars);

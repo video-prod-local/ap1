@@ -98,6 +98,8 @@ export const modelSpecSchema = z.strictObject({
   description: z.string().default(''),
   /** Recomendado para começar (explorador de modelos / Hub). */
   recommended: z.boolean().default(false),
+  /** Modelo da comunidade sem filtro de conteúdo (badge 18+ no Explorador; uso responsável). */
+  unfiltered: z.boolean().default(false),
   /** Especialidades legíveis (ex.: "Fotorrealismo", "Retratos", "Rascunhos"). */
   specialties: z.array(z.string()).default([]),
   /** Recomendação curta: para que serve e quando escolher este modelo. */

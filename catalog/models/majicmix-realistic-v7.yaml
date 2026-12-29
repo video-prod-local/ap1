@@ -1,0 +1,153 @@
+# majicMIX realistic v7 — modelo de imagem da COMUNIDADE (SD 1.5, sem filtro).
+# Repositório público digiplay/majicMIX_realistic_v7 (formato diffusers, arquivos
+# fp16, sem safety_checker). Fotorrealismo/retratos; NÃO carrega filtro de
+# conteúdo — o runtime já usa safety_checker=None para todos os modelos de
+# imagem. Licença CreativeML OpenRAIL-M (uso comercial permitido com restrições
+# de uso; conteúdo adulto é responsabilidade do usuário — 18+, legal e
+# consentido).
+id: majicmix-realistic-v7
+name: majicMIX realistic v7 (comunidade — sem filtro)
+kind: image
+status: active
+licenseTier: open_restricted      # CreativeML OpenRAIL-M (repositório "other")
+minVramGb: 6
+tags: [real, imagem, sd15, comunidade, sem-filtro, fotorrealismo, retratos, offline]
+recommended: false
+unfiltered: true
+specialties: ["Fotorrealismo", "Retratos", "Modelo da comunidade (sem filtro)", "Estilo asiático/realista"]
+recommendation: >
+  Modelo SD 1.5 da comunidade (~2,2 GB em fp16, CreativeML OpenRAIL-M) muito
+  usado para retratos e cenas fotorrealistas, SEM filtro de conteúdo no runtime
+  (safety_checker desligado para todos os modelos). Roda no mesmo pipeline
+  `sd15` (GPU AMD via DirectML ou CPU), com t2i e i2i, quantização 16/8/4/2/1
+  bits. Use com responsabilidade: só maiores de 18 anos, conteúdo legal e
+  consentido; não gere pessoas reais sem consentimento.
+speed: medium
+description: >
+  Fine-tune comunitário do Stable Diffusion 1.5 conhecido pelo realismo em
+  retratos e pela estética asiática/fotorrealista. Distribuído em formato
+  diffusers fp16 (13 arquivos, ~2,2 GB, sem safety_checker). Executado pelo
+  pipeline `sd15` do runtime próprio (torch/diffusers + DirectML/CPU), com
+  texto→imagem e imagem→imagem. O modelo não tem filtro de conteúdo embutido —
+  a responsabilidade pelo conteúdo gerado é de quem opera o estúdio (uso
+  adulto, legal e consentido; proibido conteúdo com menores ou pessoas reais
+  sem consentimento).
+prompt:
+  maxChars: 2000
+  supportsNegative: true
+defaultMode: t2i
+
+install:
+  source: huggingface
+  repo: digiplay/majicMIX_realistic_v7
+  revision: main
+  files:
+    - { path: model_index.json, sizeBytes: 598 }
+    - { path: feature_extractor/preprocessor_config.json, sizeBytes: 468 }
+    - { path: scheduler/scheduler_config.json, sizeBytes: 535 }
+    - { path: text_encoder/config.json, sizeBytes: 560 }
+    - { path: text_encoder/model.fp16.safetensors, sizeBytes: 246144152 }
+    - { path: tokenizer/merges.txt, sizeBytes: 524619 }
+    - { path: tokenizer/special_tokens_map.json, sizeBytes: 588 }
+    - { path: tokenizer/tokenizer_config.json, sizeBytes: 705 }
+    - { path: tokenizer/vocab.json, sizeBytes: 1059962 }
+    - { path: unet/config.json, sizeBytes: 1783 }
+    - { path: unet/diffusion_pytorch_model.fp16.safetensors, sizeBytes: 1719125304 }
+    - { path: vae/config.json, sizeBytes: 606 }
+    - { path: vae/diffusion_pytorch_model.fp16.safetensors, sizeBytes: 167335342 }
+  notes: Arquivos fp16 do formato diffusers (13 arquivos, ~2,2 GB); sem safety_checker/checkpoint único.
+
+runtime:
+  pipeline: sd15
+  precision: fp16
+
+params:
+  - name: aspectRatio
+    label: Proporção
+    type: enum
+    options: ["16:9", "9:16", "1:1", "4:3", "3:4"]
+    default: "9:16"
+    ui: aspect
+  - name: resolution
+    label: Qualidade
+    type: enum
+    options: ["512", "640"]
+    labels:
+      "512": Rápido (512)
+      "640": Padrão (640)
+    default: "512"
+    ui: segmented
+  - name: steps
+    label: Passos
+    type: int
+    min: 6
+    max: 30
+    default: 16
+    ui: slider
+    group: advanced
+  - name: guidance
+    label: Aderência ao prompt (CFG)
+    type: float
+    min: 1
+    max: 12
+    step: 0.5
+    default: 6.5
+    ui: slider
+    group: advanced
+  - name: strength
+    label: Força da edição (i2i)
+    type: float
+    min: 0.1
+    max: 1
+    step: 0.05
+    default: 0.65
+    ui: slider
+    group: advanced
+    visibleIf: "mode == 'i2i'"
+    description: Quanto a imagem inicial influencia o resultado (0.1 = pouca mudança, 1 = recria).
+  - name: seed
+    label: Seed
+    type: seed
+    group: advanced
+    description: Vazio = aleatória
+  - name: quantization
+    label: Memória (quantização)
+    type: enum
+    options: ["auto", "16", "8", "4", "2", "1"]
+    labels:
+      auto: Automático (melhor que couber)
+      "16": "16 bits (fp16)"
+      "8": "8 bits (recomendado p/ economizar VRAM)"
+      "4": "4 bits (experimental — qualidade menor)"
+      "2": "2 bits (experimental — ruído)"
+      "1": "1 bit (experimental — ruído)"
+    default: auto
+    group: advanced
+    description: >
+      Mesmo plano de memória do runtime (GPU inteira → GPU parcial → RAM; 8 bits
+      fica visualmente ≈ 16 bits; 4/2/1 bits são experimentais).
+  - name: contextTokens
+    label: Contexto (tokens)
+    type: int
+    min: 256
+    max: 8192
+    ui: slider
+    group: advanced
+    description: Orçamento do plano de memória (padrão RUNTIME_CONTEXT_TOKENS no .env); contexto em arquivo.
+
+modes:
+  - id: t2i
+    label: Texto para imagem
+    media: []
+  - id: i2i
+    label: Imagem para imagem
+    media:
+      - { role: start_image, kinds: [image], label: Imagem inicial, required: true, max: 1 }
+
+routes:
+  - provider: local
+    modes:
+      t2i: { task: txt2img }
+      i2i: { task: img2img }
+    eta: "15 + steps * 2.8 * (width * height) / 262144"
+    timeoutSec: 1200

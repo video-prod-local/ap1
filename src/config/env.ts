@@ -62,6 +62,9 @@ const envSchema = z.object({
   RUNTIME_TIMEOUT_MS: z.coerce.number().int().positive().default(1800000),
   // Orçamento de VRAM (GB) usado pelo plano de memória do runtime (0 = desconhecido).
   RUNTIME_GPU_VRAM_GB: z.coerce.number().min(0).default(8),
+  // Quanto da VRAM total o plano pode ocupar (%, padrão 80): modelos maiores (SDXL etc.)
+  // entram quantizados (8/4 bits) para caber nesse alvo, com ~20% de folga.
+  RUNTIME_VRAM_TARGET_PERCENT: z.coerce.number().min(30).max(100).default(80),
   // Orçamento de contexto (tokens) considerado no plano de memória; o conteúdo fica em arquivo.
   RUNTIME_CONTEXT_TOKENS: z.coerce.number().int().min(256).max(32768).default(2048),
   // Diagnóstico: força um tier de memória (vazio = automático LM Studio-like).

@@ -29,6 +29,8 @@ export interface HubModelView {
   status: ModelSpec['status'];
   tags: string[];
   recommended: boolean;
+  /** Modelo da comunidade sem filtro de conteúdo (badge 18+ no Explorador). */
+  unfiltered: boolean;
   specialties: string[];
   recommendation: string;
   speed: ModelSpec['speed'] | null;
@@ -94,6 +96,7 @@ function buildView(model: ModelSpec, jobs: JobRecord[]): HubModelView {
     status: model.status,
     tags: model.tags,
     recommended: model.recommended,
+    unfiltered: model.unfiltered,
     specialties: model.specialties,
     recommendation: model.recommendation,
     speed: model.speed ?? null,

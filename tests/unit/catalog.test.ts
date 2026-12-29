@@ -10,7 +10,10 @@ test('catálogo carrega os modelos mock e os modelos reais compatíveis (imagem 
     'animatediff-lightning',
     'dreamshaper-8',
     'dreamshaper-8-lcm',
+    'josiefied-qwen2.5-0.5b-abliterated',
+    'juggernaut-xl-v9',
     'kokoro-pt-br',
+    'majicmix-realistic-v7',
     'mock-audio',
     'mock-image',
     'mock-video',
@@ -19,9 +22,43 @@ test('catálogo carrega os modelos mock e os modelos reais compatíveis (imagem 
     'realistic-vision-51',
     'sd-turbo',
     'sd15-base',
+    'sdxl-turbo',
     'smolvlm-256m-instruct',
     'whisper-base',
   ]);
+  // Modelos grandes (>2 GB em fp16) que entram quantizados em 8 bits dentro de 80% da VRAM
+  const sdxlTurbo = getModelById('sdxl-turbo');
+  assert.ok(sdxlTurbo);
+  assert.equal(sdxlTurbo.kind, 'image');
+  assert.equal(sdxlTurbo.runtime?.pipeline, 'sdxl');
+  assert.equal(sdxlTurbo.licenseTier, 'open_restricted');
+  assert.equal(sdxlTurbo.unfiltered, false);
+  assert.equal(sdxlTurbo.install?.files.length, 18);
+  const juggernaut = getModelById('juggernaut-xl-v9');
+  assert.ok(juggernaut);
+  assert.equal(juggernaut.kind, 'image');
+  assert.equal(juggernaut.runtime?.pipeline, 'sdxl');
+  assert.equal(juggernaut.unfiltered, true);
+  assert.equal(juggernaut.install?.files.length, 18);
+  const sdxlBytes = (sdxlTurbo.install?.files ?? []).reduce((sum, file) => sum + (file.sizeBytes ?? 0), 0);
+  assert.ok(sdxlBytes > 6_900_000_000, `SDXL-Turbo deve ter >6,9 GB em fp16 (${sdxlBytes})`);
+  // Opções "sem filtro" (comunidade): LLM abliterated e imagem SD 1.5 sem safety checker
+  const abliterated = getModelById('josiefied-qwen2.5-0.5b-abliterated');
+  assert.ok(abliterated);
+  assert.equal(abliterated.kind, 'text');
+  assert.equal(abliterated.unfiltered, true);
+  assert.equal(abliterated.runtime?.pipeline, 'llm');
+  assert.equal(abliterated.install?.repo, 'Goekdeniz-Guelmez/Josiefied-Qwen2.5-0.5B-Instruct-abliterated-v1');
+  const majic = getModelById('majicmix-realistic-v7');
+  assert.ok(majic);
+  assert.equal(majic.kind, 'image');
+  assert.equal(majic.unfiltered, true);
+  assert.equal(majic.runtime?.pipeline, 'sd15');
+  assert.equal(majic.licenseTier, 'open_restricted');
+  assert.ok((majic.install?.files.length ?? 0) >= 13);
+  // Modelos padrão continuam marcados como filtrados/normais
+  assert.equal(getModelById('dreamshaper-8')?.unfiltered, false);
+  assert.equal(getModelById('qwen2.5-0.5b-instruct')?.unfiltered, false);
   const vision = getModelById('smolvlm-256m-instruct');
   assert.ok(vision);
   assert.equal(vision.kind, 'vision');

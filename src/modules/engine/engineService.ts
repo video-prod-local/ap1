@@ -35,7 +35,7 @@ export default class EngineService {
     } else if (vram >= 7) {
       quantization = 'auto';
       videoDurationSec = 4;
-      note = `GPU com ${vram} GB: 16 bits na GPU inteira para imagem; vídeo AnimateDiff de 4 s (~2 trechos de 2 s).`;
+      note = `GPU com ${vram} GB: o plano usa até ${env.RUNTIME_VRAM_TARGET_PERCENT}% da VRAM (~${Math.round(vram * env.RUNTIME_VRAM_TARGET_PERCENT) / 100} GB) — modelos maiores (ex.: SDXL ~6,9 GB) entram automaticamente em 8 bits; SD 1.5 fica em 16 bits; vídeo AnimateDiff de 4 s (~2 trechos de 2 s).`;
     } else if (vram >= 5) {
       quantization = '8';
       videoDurationSec = 4;
@@ -56,6 +56,7 @@ export default class EngineService {
     return {
       hardware: {
         vramBudgetGb: vram,
+        vramTargetPercent: env.RUNTIME_VRAM_TARGET_PERCENT,
         ramTotalGb,
         ramAvailGb,
         cpuCores,
@@ -115,6 +116,7 @@ export default class EngineService {
         // Lógica de memória estilo LM Studio: GPU → GPU parcial → GPU em blocos → RAM,
         // com quantização 16/8/4/2/1 bits e contexto em arquivo (não em memória).
         vramBudgetGb: env.RUNTIME_GPU_VRAM_GB,
+        vramTargetPercent: env.RUNTIME_VRAM_TARGET_PERCENT,
         contextTokens: env.RUNTIME_CONTEXT_TOKENS,
         contextDir: contextRoot(),
         forceTier: env.RUNTIME_FORCE_TIER || null,
@@ -124,7 +126,7 @@ export default class EngineService {
         idleUnloadSec: Math.round(env.RUNTIME_IDLE_UNLOAD_MS / 1000),
         loadedModels: runtimePool.list().map((loaded) => loaded.modelId),
         memoryNote:
-          'Carregamento estilo LM Studio: tenta GPU inteira, depois GPU parcial (VAE na CPU), GPU em blocos do UNet (streaming CPU↔GPU) e por fim RAM/CPU, reduzindo os bits (16 → 8 → 4 → 2 → 1) para caber. O contexto fica em arquivo (storage/context), não em memória; só avisa “não foi possível carregar” quando nenhum plano couber.',
+          `Carregamento estilo LM Studio: o plano usa até ${env.RUNTIME_VRAM_TARGET_PERCENT}% da VRAM (${env.RUNTIME_GPU_VRAM_GB > 0 ? Math.round(env.RUNTIME_GPU_VRAM_GB * env.RUNTIME_VRAM_TARGET_PERCENT) / 100 + ' GB' : 'alvo'} com RUNTIME_GPU_VRAM_GB=${env.RUNTIME_GPU_VRAM_GB}) e tenta GPU inteira, depois GPU parcial (VAE na CPU), GPU em blocos do UNet (streaming CPU↔GPU) e por fim RAM/CPU, reduzindo os bits (16 → 8 → 4 → 2 → 1) para caber — modelos maiores (ex.: SDXL ~6,9 GB) entram automaticamente em 8 bits. O contexto fica em arquivo (storage/context), não em memória; só avisa “não foi possível carregar” quando nenhum plano couber.`,
       },
       hub: {
         baseUrl: hubBaseUrls()[0] ?? env.MODEL_HUB_BASE_URL,
