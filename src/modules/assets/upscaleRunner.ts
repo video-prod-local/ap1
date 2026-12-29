@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
 import { ApiError } from '../../exceptions/ApiError.ts';
@@ -7,6 +9,7 @@ import { absolutePathOf, fileUrl, ingestFile, removeWorkDir, workDirForJob } fro
 import { RunCancelledError } from '../../providers/engine/types.ts';
 import AssetRepository from './assetRepository.ts';
 import JobRepository from '../jobs/jobRepository.ts';
+import { getRealesrganInfo, runRealesrgan } from './realesrgan.ts';
 import type { AssetMeta, AssetRecord } from '../../types/asset.ts';
 import type { JobRecord } from '../../types/job.ts';
 
@@ -92,38 +95,79 @@ export async function runAssetUpscaleJob(job: JobRecord): Promise<void> {
     const sourceDims = await probeDimensions(absolute);
     const isVideo = mediaKind === 'video';
     const outputPath = path.join(workDir, isVideo ? 'upscaled.mp4' : 'upscaled.png');
-    const scale = `scale=iw*${factor}:ih*${factor}:flags=lanczos`;
-    const baseArgs = ['-y', '-hide_banner', '-loglevel', 'error', '-i', absolute, '-vf', scale];
-    const videoArgs = (audioMode: 'copy' | 'aac') => [
-      ...baseArgs,
-      '-c:v',
-      'libx264',
-      '-preset',
-      'veryfast',
-      '-crf',
-      '20',
-      '-pix_fmt',
-      'yuv420p',
-      ...(audioMode === 'copy' ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '160k']),
-      '-movflags',
-      '+faststart',
-      outputPath,
-    ];
-    JobRepository.update(job.jobId, { progress: 30, currentStep: `Ampliando ${factor}× com ffmpeg (lanczos)…` });
-    let result;
-    if (isVideo) {
-      result = await runFfmpeg(videoArgs('copy'), { timeoutMs: 900_000, shouldCancel: async () => cancelled(job.jobId) });
-      if (!result.cancelled && result.code !== 0) {
-        // Container/codec de áudio incompatível com MP4 (ex.: PCM em MOV) → reencoda áudio em AAC.
-        result = await runFfmpeg(videoArgs('aac'), { timeoutMs: 900_000, shouldCancel: async () => cancelled(job.jobId) });
+    const engineRaw = String(job.params['engine'] ?? 'auto');
+    const engine = engineRaw === 'realesrgan' || engineRaw === 'lanczos' ? engineRaw : 'auto';
+    const reale = getRealesrganInfo();
+
+    // --- upscale neural de imagens (Real-ESRGAN ncnn, opcional) ------------------
+    let usedRealesrgan = false;
+    let usedRealeModel: string | null = null;
+    const wantsRealesrgan = !isVideo && engine !== 'lanczos';
+    if (wantsRealesrgan) {
+      if (!reale.available) {
+        if (engine === 'realesrgan') {
+          throw new ApiError(503, 'ENGINE_UNAVAILABLE', `Real-ESRGAN não está disponível: ${reale.reason}`);
+        }
+        JobRepository.appendLog(job.jobId, { at: nowIso(), level: 'warn', message: `Real-ESRGAN indisponível (${reale.reason}) — usando ffmpeg/lanczos.` });
+      } else {
+        JobRepository.update(job.jobId, { progress: 30, currentStep: `Ampliando ${factor}× com Real-ESRGAN (${reale.model})…` });
+        let realeResult: Awaited<ReturnType<typeof runRealesrgan>> | null = null;
+        let spawnError: string | null = null;
+        try {
+          realeResult = await runRealesrgan({ inputPath: absolute, outputPath, scale: factor, timeoutMs: 600_000, shouldCancel: async () => cancelled(job.jobId) });
+        } catch (error) {
+          spawnError = error instanceof Error ? error.message : 'erro ao iniciar o executável';
+        }
+        if (realeResult?.cancelled) throw new RunCancelledError();
+        if (!spawnError && realeResult?.ok && existsSync(outputPath)) {
+          usedRealesrgan = true;
+          usedRealeModel = reale.model;
+        } else {
+          const tail = spawnError ?? (realeResult?.stderr.trim().split(/\r?\n/).slice(-2).join(' | ') || 'sem detalhe');
+          if (engine === 'realesrgan') {
+            throw new ApiError(500, 'ENGINE_UNAVAILABLE', `O Real-ESRGAN não conseguiu ampliar a imagem. Detalhe: ${tail}`);
+          }
+          await rm(outputPath, { force: true }).catch(() => undefined);
+          JobRepository.appendLog(job.jobId, { at: nowIso(), level: 'warn', message: `Real-ESRGAN falhou (${tail}) — usando ffmpeg/lanczos como fallback.` });
+        }
       }
-    } else {
-      result = await runFfmpeg([...baseArgs, '-frames:v', '1', outputPath], { timeoutMs: 120_000, shouldCancel: async () => cancelled(job.jobId) });
     }
-    if (result.cancelled) throw new RunCancelledError();
-    if (result.code !== 0) {
-      const tail = result.stderr.trim().split(/\r?\n/).slice(-2).join(' | ');
-      throw new ApiError(500, 'ENGINE_UNAVAILABLE', `O ffmpeg não conseguiu ampliar o arquivo.${tail ? ` Detalhe: ${tail}` : ''}`);
+
+    // --- upscale clássico ffmpeg/lanczos (imagens e vídeos) ----------------------
+    if (!usedRealesrgan) {
+      const scale = `scale=iw*${factor}:ih*${factor}:flags=lanczos`;
+      const baseArgs = ['-y', '-hide_banner', '-loglevel', 'error', '-i', absolute, '-vf', scale];
+      const videoArgs = (audioMode: 'copy' | 'aac') => [
+        ...baseArgs,
+        '-c:v',
+        'libx264',
+        '-preset',
+        'veryfast',
+        '-crf',
+        '20',
+        '-pix_fmt',
+        'yuv420p',
+        ...(audioMode === 'copy' ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '160k']),
+        '-movflags',
+        '+faststart',
+        outputPath,
+      ];
+      JobRepository.update(job.jobId, { progress: 30, currentStep: `Ampliando ${factor}× com ffmpeg (lanczos)…` });
+      let result;
+      if (isVideo) {
+        result = await runFfmpeg(videoArgs('copy'), { timeoutMs: 900_000, shouldCancel: async () => cancelled(job.jobId) });
+        if (!result.cancelled && result.code !== 0) {
+          // Container/codec de áudio incompatível com MP4 (ex.: PCM em MOV) → reencoda áudio em AAC.
+          result = await runFfmpeg(videoArgs('aac'), { timeoutMs: 900_000, shouldCancel: async () => cancelled(job.jobId) });
+        }
+      } else {
+        result = await runFfmpeg([...baseArgs, '-frames:v', '1', outputPath], { timeoutMs: 120_000, shouldCancel: async () => cancelled(job.jobId) });
+      }
+      if (result.cancelled) throw new RunCancelledError();
+      if (result.code !== 0) {
+        const tail = result.stderr.trim().split(/\r?\n/).slice(-2).join(' | ');
+        throw new ApiError(500, 'ENGINE_UNAVAILABLE', `O ffmpeg não conseguiu ampliar o arquivo.${tail ? ` Detalhe: ${tail}` : ''}`);
+      }
     }
 
     JobRepository.update(job.jobId, { progress: 85, currentStep: 'Salvando o arquivo ampliado…' });
@@ -138,8 +182,8 @@ export async function runAssetUpscaleJob(job: JobRecord): Promise<void> {
     const label = baseName(asset.originalName ?? (typeof asset.meta.prompt === 'string' ? asset.meta.prompt : null), asset.kind);
     const meta: AssetMeta = {
       mock: false,
-      provider: 'ffmpeg',
-      modelId: 'upscaler',
+      provider: usedRealesrgan ? 'realesrgan' : 'ffmpeg',
+      modelId: usedRealesrgan ? 'realesrgan' : 'upscaler',
       mode: 'upscale',
       prompt: `${label} (${factor}×)`,
       ...(width !== undefined ? { width } : asset.meta.width !== undefined ? { width: Number(asset.meta.width) * factor } : {}),
@@ -147,7 +191,13 @@ export async function runAssetUpscaleJob(job: JobRecord): Promise<void> {
       ...(typeof asset.meta.durationSec === 'number' ? { durationSec: asset.meta.durationSec } : {}),
       ...(typeof asset.meta.fps === 'number' ? { fps: asset.meta.fps } : {}),
       elapsedSec,
-      params: { upscaleFactor: factor, sourceAssetId: asset.assetId, mediaKind },
+      params: {
+        upscaleFactor: factor,
+        sourceAssetId: asset.assetId,
+        mediaKind,
+        engine: usedRealesrgan ? 'realesrgan' : 'lanczos',
+        model: usedRealeModel,
+      },
     };
     const record: AssetRecord = {
       assetId: newAssetId,
@@ -172,7 +222,14 @@ export async function runAssetUpscaleJob(job: JobRecord): Promise<void> {
       status: 'done',
       progress: 100,
       currentStep: 'Ampliação concluída',
-      result: { assetId: newAssetId, factor, ...(width !== undefined ? { width } : {}), ...(height !== undefined ? { height } : {}) },
+      result: {
+        assetId: newAssetId,
+        factor,
+        engine: usedRealesrgan ? 'realesrgan' : 'lanczos',
+        ...(usedRealesrgan ? { model: usedRealeModel } : {}),
+        ...(width !== undefined ? { width } : {}),
+        ...(height !== undefined ? { height } : {}),
+      },
       finishedAt: now,
       lockKey: null,
       workerId: null,
@@ -181,7 +238,7 @@ export async function runAssetUpscaleJob(job: JobRecord): Promise<void> {
     JobRepository.appendLog(job.jobId, {
       at: now,
       level: 'info',
-      message: `Ampliado ${factor}× em ${elapsedSec}s — ${width ?? '?'}x${height ?? '?'} (${isVideo ? 'MP4 H.264' : 'PNG'}).`,
+      message: `Ampliado ${factor}× em ${elapsedSec}s — ${width ?? '?'}x${height ?? '?'} (${usedRealesrgan ? `Real-ESRGAN ${usedRealeModel}` : isVideo ? 'MP4 H.264' : 'PNG'}).`,
     });
   } catch (error) {
     const finishedAt = nowIso();

@@ -103,6 +103,11 @@ const envSchema = z.object({
   // Servir o FRONT compilado (FRONT/dist) pela própria API — usado pelo instalador.
   SERVE_FRONT: boolEnv(false),
   FRONT_DIST_DIR: z.string().default('../FRONT/dist'),
+
+  // Upscale neural opcional de imagens (Real-ESRGAN ncnn Vulkan). Vazio = usa só ffmpeg/lanczos.
+  REALESRGAN_EXE: z.string().default(''),
+  REALESRGAN_MODELS_DIR: z.string().default(''),
+  REALESRGAN_MODEL: z.string().default('realesrgan-x4plus'),
 });
 
 export type Env = z.infer<typeof envSchema>;

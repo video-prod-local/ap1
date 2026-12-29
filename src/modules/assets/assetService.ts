@@ -10,8 +10,15 @@ import type { AssetRecord } from '../../types/asset.ts';
 import type { JobRecord } from '../../types/job.ts';
 import AssetRepository from './assetRepository.ts';
 import type { AssetListOptions } from './assetRepository.ts';
+import { getRealesrganInfo } from './realesrgan.ts';
 
-const upscaleSchema = z.object({ factor: z.union([z.literal(2), z.literal(4)]).default(2) }).strict();
+const upscaleSchema = z
+  .object({
+    factor: z.union([z.literal(2), z.literal(4)]).default(2),
+    /** Motor do upscale: auto (Real-ESRGAN para imagem se configurado, senão ffmpeg/lanczos) · lanczos · realesrgan. */
+    engine: z.enum(['auto', 'lanczos', 'realesrgan']).default('auto'),
+  })
+  .strict();
 
 // ============================================================================
 // AssetService — upload de referências (PNG/JPG/WEBP validados por assinatura),
@@ -130,6 +137,16 @@ export default class AssetService {
     if (asset.mime === 'image/svg+xml') {
       throw ApiError.badRequest('Imagens SVG (simuladas) não podem ser ampliadas — gere uma imagem real em PNG/JPG ou use o vídeo.', 'UNSUPPORTED_MEDIA');
     }
+    const engine = parsed.data.engine;
+    if (engine === 'realesrgan') {
+      if (view.mediaKind === 'video') {
+        throw ApiError.badRequest('O Real-ESRGAN amplia apenas imagens — para vídeo use engine "lanczos" (ou "auto").', 'VALIDATION_ERROR', { engine });
+      }
+      const info = getRealesrganInfo();
+      if (!info.available) {
+        throw ApiError.badRequest(`Real-ESRGAN não está disponível: ${info.reason}`, 'VALIDATION_ERROR', { engine });
+      }
+    }
     const lockKey = `upscale:${assetId}`;
     if (JobRepository.getActiveByLockKey(lockKey)) {
       throw ApiError.conflict('Já existe uma ampliação em andamento para este asset.', 'CONFLICT');
@@ -143,12 +160,12 @@ export default class AssetService {
       sceneId: null,
       generationId: asset.generationId ?? null,
       type: 'asset_upscale',
-      params: { assetId, factor },
+      params: { assetId, factor, engine },
       status: 'queued',
       progress: 0,
       currentNodeId: null,
       currentStep: 'Na fila',
-      logs: [{ at: now, level: 'info', message: `Ampliação ${factor}× enfileirada.` }],
+      logs: [{ at: now, level: 'info', message: `Ampliação ${factor}× enfileirada${engine === 'auto' ? '' : ` (motor ${engine})`}.` }],
       result: null,
       error: null,
       attempts: 0,

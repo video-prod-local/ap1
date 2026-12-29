@@ -6,6 +6,7 @@ import { contextRoot, dataFilePath, hubBaseUrls, modelsRoot, storageRoot } from 
 import { getModels } from '../../catalog/loader.ts';
 import { isModelInstalled } from '../../catalog/plan.ts';
 import { runtimePool } from '../../providers/engine/runtimePool.ts';
+import { getRealesrganInfo } from '../assets/realesrgan.ts';
 import CatalogService from '../catalog/catalogService.ts';
 import JobRepository from '../jobs/jobRepository.ts';
 
@@ -145,6 +146,7 @@ export default class EngineService {
       qa: { mode: env.QA_MODE, model: env.LLM_MODEL },
       vlm: { model: env.VLM_MODEL, script: env.RUNTIME_VLM_SCRIPT, maxFrames: env.REFERENCE_MAX_FRAMES },
       stt: { model: env.STT_MODEL, script: env.RUNTIME_STT_SCRIPT },
+      upscaler: { realesrgan: getRealesrganInfo(), fallback: 'ffmpeg lanczos' },
       storage: {
         dir: storageRoot(),
         dataFile: dataFilePath() === ':memory:' ? ':memory:' : env.DATA_FILE,

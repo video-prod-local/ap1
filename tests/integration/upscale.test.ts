@@ -58,6 +58,60 @@ test('upscale: validações (áudio não amplia, SVG simulado não amplia, fator
   const missing = await postJson<any>(srv.baseUrl, '/api/v1/assets/nao-existe/upscale', { factor: 2 });
   assert.equal(missing.status, 404);
   assert.equal(missing.body.code, 'NOT_FOUND');
+
+  // Motor de upscale: validações de engine (sem Real-ESRGAN configurado nos testes)
+  const img = await uploadBuffer(srv.baseUrl, TINY_PNG, 'foto-engine.png', 'image/png');
+  const invalidEngine = await postJson<any>(srv.baseUrl, `/api/v1/assets/${img.assetId}/upscale`, { factor: 2, engine: 'neural' });
+  assert.equal(invalidEngine.status, 400);
+  const realeWithoutExe = await postJson<any>(srv.baseUrl, `/api/v1/assets/${img.assetId}/upscale`, { factor: 2, engine: 'realesrgan' });
+  assert.equal(realeWithoutExe.status, 400);
+  assert.equal(realeWithoutExe.body.code, 'VALIDATION_ERROR');
+  assert.ok(String(realeWithoutExe.body.message).includes('REALESRGAN_EXE'));
+});
+
+test('upscale: getRealesrganInfo valida exe e modelos (.param/.bin) e engine realesrgan em vídeo é recusado', async () => {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { getRealesrganInfo } = await import('../../src/modules/assets/realesrgan.ts');
+  const prevExe = env.REALESRGAN_EXE;
+  const prevModels = env.REALESRGAN_MODELS_DIR;
+  const prevModel = env.REALESRGAN_MODEL;
+  const dir = await import('node:fs').then((fs) => fs.mkdtempSync(path.join(os.tmpdir(), 'estudio-reale-')));
+  try {
+    (env as any).REALESRGAN_EXE = '';
+    assert.equal(getRealesrganInfo().available, false);
+    const exePath = path.join(dir, 'realesrgan-ncnn-vulkan.exe');
+    writeFileSync(exePath, 'fake', 'utf-8');
+    (env as any).REALESRGAN_EXE = exePath;
+    (env as any).REALESRGAN_MODELS_DIR = '';
+    (env as any).REALESRGAN_MODEL = 'realesrgan-x4plus';
+    const missingModel = getRealesrganInfo();
+    assert.equal(missingModel.available, false);
+    assert.ok(String(missingModel.reason).includes('realesrgan-x4plus'));
+    mkdirSync(path.join(dir, 'models'), { recursive: true });
+    writeFileSync(path.join(dir, 'models', 'realesrgan-x4plus.param'), 'param', 'utf-8');
+    writeFileSync(path.join(dir, 'models', 'realesrgan-x4plus.bin'), 'bin', 'utf-8');
+    const ok = getRealesrganInfo();
+    assert.equal(ok.available, true);
+    assert.equal(ok.model, 'realesrgan-x4plus');
+    assert.equal(ok.modelsDir, path.join(dir, 'models'));
+  } finally {
+    (env as any).REALESRGAN_EXE = prevExe;
+    (env as any).REALESRGAN_MODELS_DIR = prevModels;
+    (env as any).REALESRGAN_MODEL = prevModel;
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // engine realesrgan para vídeo → 400
+  const video = await uploadBuffer(
+    srv.baseUrl,
+    Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypmp42', 'ascii'), Buffer.alloc(24)]),
+    'clipe-engine.mp4',
+    'video/mp4',
+  );
+  const videoEngine = await postJson<any>(srv.baseUrl, `/api/v1/assets/${video.assetId}/upscale`, { factor: 2, engine: 'realesrgan' });
+  assert.equal(videoEngine.status, 400);
+  assert.equal(videoEngine.body.code, 'VALIDATION_ERROR');
+  assert.ok(String(videoEngine.body.message).includes('imagens'));
 });
 
 const ffmpegSkip = HAS_FFMPEG ? false : 'ffmpeg indisponível para ampliar';
