@@ -35,6 +35,7 @@ passos), `sd-turbo` (Euler Ancestral, 1–4 passos, sem CFG).
 import ctypes
 import gc
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -812,11 +813,54 @@ def load_with_fallback(job, torch, device, device_name_str, torch_directml, vram
     raise PlanError(message, memory_related=True, tried=tried, code=code)
 
 
-def generate_video_with_entry(entry, job, torch, device, torch_directml, context_entries=0):
-    """Gera um clipe curto (AnimateDiff) reutilizando o pipeline carregado.
+VIDEO_SEGMENT_FRAMES = 16  # 2 s a 8 fps — o AnimateDiff-Lightning foi treinado/validado com 16 quadros
 
-    Gera nativamente até `nativeMaxSide` (512 px; ex.: 512×288) e o ffmpeg
-    amplia para a resolução pedida (ex.: 854×480) e codifica H.264 MP4.
+
+def video_segment_plan(total_frames, segment_frames=VIDEO_SEGMENT_FRAMES):
+    """Planeja a geração de vídeos com mais de 16 quadros em trechos de 16.
+
+    Cada trecho é gerado pelo AnimateDiff (16 quadros) e os trechos são unidos
+    com uma transição suave (cross-dissolve) de `overlaps[i]` quadros, de modo
+    que o total de quadros seja exatamente `total_frames` (duração pedida).
+    """
+    total = max(1, int(total_frames))
+    seg = max(2, int(segment_frames))
+    segments = max(1, int(math.ceil(total / float(seg))))
+    if segments <= 1:
+        return {"segments": 1, "overlaps": [], "total_frames": total}
+    overlap_total = max(0, segments * seg - total)
+    base = overlap_total // (segments - 1)
+    extra = overlap_total % (segments - 1)
+    overlaps = [max(0, min(seg - 1, base + (1 if i < extra else 0))) for i in range(segments - 1)]
+    return {"segments": segments, "overlaps": overlaps, "total_frames": total}
+
+
+def merge_segment_frames(prev_frames, next_frames, overlap):
+    """Junta dois trechos aplicando cross-dissolve nos `overlap` quadros da transição."""
+    if overlap <= 0 or not prev_frames:
+        return list(prev_frames) + list(next_frames)
+    ov = min(int(overlap), len(prev_frames), len(next_frames))
+    if ov <= 0:
+        return list(prev_frames) + list(next_frames)
+    from PIL import Image
+
+    head = list(prev_frames[:-ov])
+    tail_prev = list(prev_frames[-ov:])
+    blended = []
+    for idx in range(ov):
+        alpha = (idx + 1) / float(ov + 1)
+        blended.append(Image.blend(tail_prev[idx].convert("RGB"), next_frames[idx].convert("RGB"), alpha))
+    return head + blended + list(next_frames[ov:])
+
+
+def generate_video_with_entry(entry, job, torch, device, torch_directml, context_entries=0):
+    """Gera um clipe (AnimateDiff) reutilizando o pipeline carregado.
+
+    Duração de 2 a 10 s (8 fps): cada trecho de até 2 s (16 quadros) é gerado
+    pelo AnimateDiff; para durações maiores os trechos são unidos por
+    cross-dissolve até o total de quadros pedido. Gera nativamente até
+    `nativeMaxSide` (512 px; ex.: 512×288) e o ffmpeg amplia para a resolução
+    pedida (ex.: 854×480) e codifica H.264 MP4.
     """
     pipe = entry["pipe"]
     tier = entry["tier"]
@@ -843,36 +887,58 @@ def generate_video_with_entry(entry, job, torch, device, torch_directml, context
     native_h = max(64, int(round(out_h * factor / 8.0)) * 8)
     prompt = job.get("prompt") or ""
     negative = job.get("negativePrompt") or None
-    generator = torch.Generator(device="cpu").manual_seed(seed)
 
-    progress(8, "Preparando vídeo (%d quadros · %dx%d nativo → %dx%d)…" % (frames_n, native_w, native_h, out_w, out_h))
-
-    def on_step(_pipe, step, _timestep, callback_kwargs):
-        percent = 12 + int(68 * (step + 1) / max(1, steps))
-        progress(percent, "Gerando vídeo (passo %d/%d)…" % (step + 1, steps))
-        return callback_kwargs
+    plan = video_segment_plan(frames_n, VIDEO_SEGMENT_FRAMES)
+    segments = int(plan["segments"])
+    overlaps = list(plan["overlaps"])
+    progress(
+        8,
+        "Preparando vídeo (%d quadros = %.1f s · %d trecho(s) de até 2 s · %dx%d nativo → %dx%d)…"
+        % (frames_n, frames_n / fps, segments, native_w, native_h, out_w, out_h),
+    )
+    if segments > 1:
+        log("Duração %.1f s: gerando %d trechos de 16 quadros com cross-dissolve (%s quadros de transição)." % (frames_n / fps, segments, overlaps))
 
     gen_started = time.time()
+    all_frames = []
+    total_units = segments * steps
+    unit = 0
     try:
-        call_kwargs = dict(
-            prompt=prompt,
-            num_frames=frames_n,
-            height=native_h,
-            width=native_w,
-            num_inference_steps=steps,
-            guidance_scale=guidance,
-            generator=generator,
-            callback_on_step_end=on_step,
-            decode_chunk_size=4,
-            output_type="pil",
-        )
-        if negative and guidance > 1.0:
-            call_kwargs["negative_prompt"] = negative
-        result = pipe(**call_kwargs)
-        frames = result.frames[0]
+        for seg_index in range(segments):
+            generator = torch.Generator(device="cpu").manual_seed((seed + seg_index * 7919) % (2 ** 31 - 1))
+
+            def on_step(_pipe, step, _timestep, callback_kwargs, _seg=seg_index):
+                nonlocal unit
+                unit += 1
+                percent = 12 + int(68 * unit / max(1, total_units))
+                progress(percent, "Gerando vídeo (trecho %d/%d · passo %d/%d)…" % (_seg + 1, segments, step + 1, steps))
+                return callback_kwargs
+
+            call_kwargs = dict(
+                prompt=prompt,
+                num_frames=VIDEO_SEGMENT_FRAMES,
+                height=native_h,
+                width=native_w,
+                num_inference_steps=steps,
+                guidance_scale=guidance,
+                generator=generator,
+                callback_on_step_end=on_step,
+                decode_chunk_size=4,
+                output_type="pil",
+            )
+            if negative and guidance > 1.0:
+                call_kwargs["negative_prompt"] = negative
+            result = pipe(**call_kwargs)
+            seg_frames = list(result.frames[0])
+            if seg_index == 0:
+                all_frames = seg_frames
+            else:
+                ov = overlaps[seg_index - 1] if seg_index - 1 < len(overlaps) else 0
+                all_frames = merge_segment_frames(all_frames, seg_frames, ov)
     except Exception as exc:  # noqa: BLE001
         raise PlanError(str(exc)[:400] or exc.__class__.__name__, memory_related=is_memory_error(exc))
 
+    frames = all_frames[:frames_n] if len(all_frames) > frames_n else all_frames
     progress(84, "Decodificando quadros…")
     frames_dir = os.path.join(output_dir, "frames")
     if os.path.isdir(frames_dir):
@@ -939,6 +1005,8 @@ def generate_video_with_entry(entry, job, torch, device, torch_directml, context
         "nativeWidth": native_w,
         "nativeHeight": native_h,
         "frames": len(frames),
+        "segments": segments,
+        "segmentOverlaps": overlaps,
         "fps": fps,
         "durationSec": duration,
         "elapsedSec": round(elapsed, 1),

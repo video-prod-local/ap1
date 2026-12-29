@@ -14,18 +14,20 @@ tags: [real, video, animatediff, sd15, lightning, rapido, experimental]
 recommended: false
 specialties: ["Vídeo curto", "Movimento suave", "Experimental"]
 recommendation: >
-  Primeiro modelo de vídeo real: clipes de 2 s (16 quadros a 8 fps) a partir de
-  texto, ~45 s de geração na RX 580 com o modelo carregado. O movimento é
+  Primeiro modelo de vídeo real: clipes de 2 a 10 s (8 fps) a partir de texto,
+  ~45 s por trecho de 2 s na RX 580 com o modelo carregado. O movimento é
   sutil (avaliação visual 3/5: cena coerente, leve deslocamento de câmera) —
   prefira paisagens e cenas simples; para animação de personagens o resultado
   ainda é limitado. Exige GPU (não roda em CPU).
 speed: medium
 description: >
-  AnimateDiff-Lightning sobre DreamShaper 8 (SD 1.5): gera um clipe curto
-  (16 quadros, 8 fps, 2 s) nativamente em até 512 px (ex.: 512×288 em 16:9) e
-  o runtime amplia para 480p (ex.: 854×480) e codifica em MP4 H.264. Usa 4
-  passos e CFG 1.0 (sem classifier-free guidance); baixa ~3,0 GB pelo Hub
-  (base DreamShaper 8 + motion adapter do repositório ByteDance/AnimateDiff-Lightning).
+  AnimateDiff-Lightning sobre DreamShaper 8 (SD 1.5): gera vídeo de 2 a 10 s
+  (8 fps) em trechos de 2 s (16 quadros) unidos com transição suave
+  (cross-dissolve) — acima de 2 s pode haver mudança de cena entre trechos.
+  Cada trecho é gerado nativamente em até 512 px (ex.: 512×288 em 16:9) e o
+  runtime amplia para 480p (ex.: 854×480) e codifica em MP4 H.264. Usa 4 passos
+  e CFG 1.0 (sem classifier-free guidance); baixa ~3,0 GB pelo Hub (base
+  DreamShaper 8 + motion adapter do repositório ByteDance/AnimateDiff-Lightning).
   Experimental: bom para paisagens/cenas com movimento leve; movimento de
   personagens e detalhes finos ainda ficam limitados.
 prompt:
@@ -78,9 +80,13 @@ params:
     label: Duração
     type: int
     min: 2
-    max: 2
-    default: 2
-    description: 2 s (16 quadros a 8 fps) — o tamanho suportado pelo AnimateDiff-Lightning.
+    max: 10
+    step: 1
+    default: 4
+    description: >
+      De 2 a 10 s (8 fps). Cada trecho de 2 s (16 quadros) é gerado pelo
+      AnimateDiff; durações maiores são montadas com transição suave entre
+      trechos (cada trecho leva ~45 s na RX 580 com o modelo carregado).
   - name: fps
     label: Quadros por segundo
     type: int
@@ -139,6 +145,6 @@ routes:
   - provider: local
     modes:
       t2v: { task: txt2video }
-    # RX 580: carga ~35 s; ~7,6 s/passo (16 quadros 512×288) + decode ~13 s + encode ~2 s
-    eta: "38 + steps * 12 * (frames / 16) * (width * height) / 409600 + frames * 0.9"
-    timeoutSec: 1200
+    # RX 580: carga ~35 s; cada trecho de 16 quadros ≈ steps * 8 s + ~14 s de decode; encode ~2 s
+    eta: "38 + Math.ceil(frames / 16) * (steps * 8 + 15)"
+    timeoutSec: 1800

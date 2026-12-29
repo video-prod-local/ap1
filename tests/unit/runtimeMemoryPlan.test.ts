@@ -121,3 +121,47 @@ test('plano de memória: dispositivo CPU usa só o tier RAM', opts, () => {
   assert.ok(out.candidates.length > 0);
   assert.ok(out.candidates.every(([, tier]: [number, string]) => tier === 'ram'));
 });
+
+test('vídeo: durações de 2 a 10 s viram trechos de 16 quadros com sobreposição que preserva o total pedido', opts, () => {
+  const code = `
+import json, os, sys
+os.environ["ESTUDIO_RUNTIME_LIBS"] = ${JSON.stringify(path.join(SCRIPT, 'pylibs'))}
+sys.path.insert(0, ${JSON.stringify(SCRIPT)})
+import estudio_runtime as rt
+out = {}
+for total in (16, 17, 24, 32, 40, 64, 80):
+    plan = rt.video_segment_plan(total)
+    merged = plan["segments"] * 16 - sum(plan["overlaps"])
+    out[str(total)] = {"segments": plan["segments"], "overlaps": plan["overlaps"], "merged": merged}
+print(json.dumps(out))
+`;
+  const result = spawnSync('python', ['-c', code], { encoding: 'utf-8', timeout: 20000 });
+  assert.equal(result.status, 0, result.stderr);
+  const data = JSON.parse(result.stdout.trim()) as Record<string, { segments: number; overlaps: number[]; merged: number }>;
+  assert.equal(data['16']?.segments, 1);
+  assert.deepEqual(data['16']?.overlaps, []);
+  assert.equal(data['24']?.segments, 2);
+  assert.deepEqual(data['24']?.overlaps, [8]);
+  assert.equal(data['32']?.segments, 2);
+  assert.deepEqual(data['32']?.overlaps, [0]);
+  assert.equal(data['40']?.segments, 3);
+  assert.deepEqual(data['40']?.overlaps, [4, 4]);
+  assert.equal(data['80']?.segments, 5);
+  assert.deepEqual(data['80']?.overlaps, [0, 0, 0, 0]);
+  for (const key of Object.keys(data)) {
+    assert.equal(data[key]?.merged, Number(key), `total de quadros preservado para ${key}`);
+  }
+  // 10 s a 8 fps = 80 quadros; 5 s = 40; 4 s = 32; 2 s = 16
+  assert.equal(rtSafePlan(80), 80);
+});
+
+function rtSafePlan(total: number): number {
+  // checagem redundante em JS da mesma aritmética (16*n - soma das sobreposições)
+  const segments = Math.ceil(total / 16);
+  if (segments <= 1) return total;
+  const overlapTotal = segments * 16 - total;
+  const base = Math.floor(overlapTotal / (segments - 1));
+  const extra = overlapTotal % (segments - 1);
+  const overlaps = Array.from({ length: segments - 1 }, (_, i) => Math.max(0, Math.min(15, base + (i < extra ? 1 : 0))));
+  return segments * 16 - overlaps.reduce((sum, value) => sum + value, 0);
+}
