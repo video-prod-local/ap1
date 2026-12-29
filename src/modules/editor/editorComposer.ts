@@ -34,6 +34,74 @@ function fmt(value: number): string {
   return (Math.round(value * 1000) / 1000).toString();
 }
 
+export interface SrtCue {
+  startSec: number;
+  endSec: number;
+  text: string;
+}
+
+function parseSrtTime(raw: string): number | null {
+  // Aceita HH:MM:SS,mmm (padrão SRT) e variações com ponto ou sem horas.
+  const match = /^(?:(\d{1,3}):)?(\d{1,2}):(\d{1,2})[.,](\d{1,3})/.exec(raw.trim());
+  if (!match) return null;
+  const hours = Number(match[1] ?? 0);
+  const minutes = Number(match[2] ?? 0);
+  const seconds = Number(match[3] ?? 0);
+  const millis = Number((match[4] ?? '0').padEnd(3, '0').slice(0, 3));
+  if (![hours, minutes, seconds, millis].every((value) => Number.isFinite(value))) return null;
+  return hours * 3600 + minutes * 60 + seconds + millis / 1000;
+}
+
+/** Interpreta legendas em formato SRT (tolerante: BOM, CRLF, tags HTML, blocos inválidos). */
+export function parseSrt(input: string): SrtCue[] {
+  const clean = String(input ?? '')
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n?/g, '\n');
+  if (!clean.trim()) return [];
+  const cues: SrtCue[] = [];
+  for (const block of clean.split(/\n{2,}/)) {
+    const lines = block.split('\n').map((line) => line.trim());
+    const timeIndex = lines.findIndex((line) => line.includes('-->'));
+    if (timeIndex === -1) continue;
+    const [left, right] = lines[timeIndex]!.split('-->');
+    const startSec = parseSrtTime(left ?? '');
+    const endSec = parseSrtTime((right ?? '').trim().split(/\s+/)[0] ?? '');
+    if (startSec === null || endSec === null || endSec <= startSec) continue;
+    const text = lines
+      .slice(timeIndex + 1)
+      .join('\n')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .trim();
+    if (!text) continue;
+    cues.push({ startSec: Math.max(0, startSec), endSec, text });
+    if (cues.length >= 300) break;
+  }
+  return cues;
+}
+
+/** Quebra uma linha longa de legenda em até maxChars caracteres por linha (por palavras). */
+function wrapSubtitleLine(line: string, maxChars = 42): string[] {
+  const words = line.split(/\s+/).filter(Boolean);
+  const result: string[] = [];
+  let current = '';
+  for (const word of words) {
+    if (!current) {
+      current = word;
+    } else if (`${current} ${word}`.length <= maxChars) {
+      current = `${current} ${word}`;
+    } else {
+      result.push(current);
+      current = word;
+    }
+  }
+  if (current) result.push(current);
+  return result.length > 0 ? result : [line];
+}
+
 function round3(value: number): number {
   return Math.round(value * 1000) / 1000;
 }
@@ -85,6 +153,7 @@ export interface ComposeEditorResult {
   clipsUsed: number;
   hasAudio: boolean;
   texts: number;
+  subtitles: number;
 }
 
 export async function composeEditorVideo(options: ComposeEditorOptions): Promise<ComposeEditorResult> {
@@ -191,6 +260,44 @@ export async function composeEditorVideo(options: ComposeEditorOptions): Promise
     }
   }
 
+  // --- legendas SRT (drawtext multi-linha na base central) ----------------------
+  let subtitles = 0;
+  const subtitleCues = ffmpeg.drawtext ? parseSrt(project.subtitles ?? '') : [];
+  if (ffmpeg.drawtext && subtitleCues.length > 0) {
+    const font = fontFile ? `fontfile='${fontFile.replace(/:/g, '\\:')}':` : '';
+    const base = Math.min(width, height);
+    const fontSize = Math.max(16, Math.round(base * 0.058));
+    const lineHeight = Math.round(fontSize * 1.28);
+    const margin = Math.round(height * 0.055);
+    const border = Math.max(2, Math.round(fontSize * 0.22));
+    const cueFilters: string[] = [];
+    for (const cue of subtitleCues) {
+      const start = Math.max(0, cue.startSec);
+      const end = Math.min(total, cue.endSec);
+      if (end <= start) continue;
+      const lines = cue.text
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .flatMap((line) => wrapSubtitleLine(line, 42))
+        .slice(0, 4);
+      if (lines.length === 0) continue;
+      lines.forEach((line, index) => {
+        const fromBottom = (lines.length - 1 - index) * lineHeight;
+        const y = `h-${margin + fromBottom + fontSize}`;
+        cueFilters.push(
+          `drawtext=${font}text='${escapeDrawtext(line)}':fontcolor=white:fontsize=${fontSize}:box=1:boxcolor=black@0.55:boxborderw=${border}:x=(w-text_w)/2:y=${y}:enable='between(t,${fmt(start)},${fmt(end)})'`,
+        );
+      });
+      subtitles += 1;
+    }
+    if (cueFilters.length > 0) {
+      const out = 'vsubs';
+      filters.push(`[${current}]${cueFilters.join(',')}[${out}]`);
+      current = out;
+    }
+  }
+
   // --- trilha de áudio (trim, atempo, volume, adelay e mixagem) ------------------
   const audioLabels: string[] = [];
   for (const clip of audioClips) {
@@ -276,6 +383,7 @@ export async function composeEditorVideo(options: ComposeEditorOptions): Promise
     clipsUsed: videoClips.length + audioClips.length,
     hasAudio: audioLabels.length > 0,
     texts,
+    subtitles,
   };
 }
 

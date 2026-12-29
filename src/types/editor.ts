@@ -63,6 +63,8 @@ export interface EditorProjectRecord {
   resolution: EditorResolution;
   fps: number;
   clips: EditorClip[];
+  /** Legendas em SRT (opcional) — gravadas com drawtext do ffmpeg na exportação. */
+  subtitles: string;
   exportAssetId: string | null;
   createdAt: string;
   updatedAt: string;

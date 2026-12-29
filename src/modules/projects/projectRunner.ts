@@ -1039,35 +1039,73 @@ async function runSceneRerun(job: JobRecord, project: ProjectRecord): Promise<vo
     if (stage === 'keyframe') {
       if (cancelled(job.jobId)) throw new RunCancelledError();
       step(15, `Gerando keyframe: ${scene.title}…`);
-      const svgPath = path.join(workDir, `keyframe-${scene.sceneId}.svg`);
-      const size = await writeKeyframeSvg(project, scene, scene.order, totalScenes, svgPath);
+      const realImageModel = pickProjectModel('image');
       const assetId = uuidv4();
-      const relative = projectRelativePath(project.projectId, assetId, 'svg');
-      const { bytes } = await ingestFile(svgPath, relative);
-      createProjectAsset(project, {
-        assetId,
-        kind: 'keyframe',
-        sceneId: scene.sceneId,
-        relativePath: relative,
-        mime: 'image/svg+xml',
-        bytes,
-        meta: {
-          mode: 'keyframe',
-          modelId: 'mock-image',
-          prompt: scene.prompt,
-          negativePrompt: scene.negativePrompt,
-          width: size.width,
-          height: size.height,
-          ...(scene.seed !== null ? { seed: scene.seed } : {}),
-        },
-      });
+      if (realImageModel) {
+        jobLog(job.jobId, 'info', `Keyframe real com ${realImageModel.name} (rerun).`);
+        const real = await generateRealKeyframe({
+          jobId: job.jobId,
+          workDir,
+          project,
+          scene,
+          model: realImageModel,
+          nodeParams: {},
+          onProgress: (update) => step(15 + (update.percent / 100) * 70, update.message ?? `Gerando keyframe: ${scene.title}…`),
+          shouldCancel: () => cancelled(job.jobId),
+        });
+        const relative = projectRelativePath(project.projectId, assetId, real.ext);
+        const { bytes } = await ingestFile(real.absolutePath, relative);
+        const realSeed = typeof real.meta['seed'] === 'number' ? (real.meta['seed'] as number) : scene.seed;
+        createProjectAsset(project, {
+          assetId,
+          kind: 'keyframe',
+          sceneId: scene.sceneId,
+          relativePath: relative,
+          mime: real.mime,
+          bytes,
+          meta: {
+            mock: false,
+            provider: 'local',
+            modelId: real.modelId,
+            mode: 'keyframe',
+            prompt: scene.prompt,
+            negativePrompt: scene.negativePrompt,
+            ...(real.width !== undefined ? { width: real.width } : {}),
+            ...(real.height !== undefined ? { height: real.height } : {}),
+            ...(realSeed !== null && realSeed !== undefined ? { seed: realSeed } : {}),
+            params: { steps: real.params['steps'] ?? null, real: true },
+          },
+        });
+      } else {
+        const svgPath = path.join(workDir, `keyframe-${scene.sceneId}.svg`);
+        const size = await writeKeyframeSvg(project, scene, scene.order, totalScenes, svgPath);
+        const relative = projectRelativePath(project.projectId, assetId, 'svg');
+        const { bytes } = await ingestFile(svgPath, relative);
+        createProjectAsset(project, {
+          assetId,
+          kind: 'keyframe',
+          sceneId: scene.sceneId,
+          relativePath: relative,
+          mime: 'image/svg+xml',
+          bytes,
+          meta: {
+            mode: 'keyframe',
+            modelId: 'mock-image',
+            prompt: scene.prompt,
+            negativePrompt: scene.negativePrompt,
+            width: size.width,
+            height: size.height,
+            ...(scene.seed !== null ? { seed: scene.seed } : {}),
+          },
+        });
+      }
       scene.keyframeAssetId = assetId;
       clearSceneRender(scene);
       scene.status = 'keyframe_ready';
       clearProjectFinal(project);
       evaluateGates(project);
       persist(project);
-      finishJobDone(job, { sceneId: scene.sceneId, stage, keyframeAssetId: assetId }, 'Keyframe regenerada');
+      finishJobDone(job, { sceneId: scene.sceneId, stage, keyframeAssetId: assetId }, realImageModel ? 'Keyframe real gerada' : 'Keyframe regenerada');
       return;
     }
 
@@ -1077,36 +1115,92 @@ async function runSceneRerun(job: JobRecord, project: ProjectRecord): Promise<vo
     clearProjectFinal(project);
     persist(project);
     if (cancelled(job.jobId)) throw new RunCancelledError();
-    const motionPath = path.join(workDir, `motion-${scene.sceneId}.mp4`);
-    const motion = await generateMockSceneClip({
-      outputPath: motionPath,
-      project,
-      scene,
-      index: scene.order,
-      total: totalScenes,
-      shouldCancel: () => cancelled(job.jobId),
-    });
+    const realVideoModel = pickProjectModel('video');
     const motionId = uuidv4();
     const motionRel = projectRelativePath(project.projectId, motionId, 'mp4');
-    const motionBytes = (await ingestFile(motionPath, motionRel)).bytes;
-    createProjectAsset(project, {
-      assetId: motionId,
-      kind: 'motion',
-      sceneId: scene.sceneId,
-      relativePath: motionRel,
-      mime: 'video/mp4',
-      bytes: motionBytes,
-      meta: {
-        mode: 'motion',
-        modelId: 'mock-video',
-        prompt: scene.prompt,
-        width: motion.width,
-        height: motion.height,
-        durationSec: motion.durationSec,
-        fps: motion.fps,
-        ...(scene.seed !== null ? { seed: scene.seed } : {}),
-      },
-    });
+    let motionWidth = 0;
+    let motionHeight = 0;
+    let motionDurationSec = 0;
+    let motionFps = 24;
+    let motionReal = false;
+    let motionProvider = 'mock';
+    let motionModelId = 'mock-video';
+    if (realVideoModel) {
+      jobLog(job.jobId, 'info', `Movimento real com ${realVideoModel.name} (rerun).`);
+      const real = await generateRealMotion({
+        jobId: job.jobId,
+        workDir,
+        project,
+        scene,
+        model: realVideoModel,
+        nodeParams: {},
+        onProgress: (update) => step(10 + (update.percent / 100) * 30, update.message ?? `Gerando movimento: ${scene.title}…`),
+        shouldCancel: () => cancelled(job.jobId),
+      });
+      const { bytes } = await ingestFile(real.absolutePath, motionRel);
+      motionReal = true;
+      motionProvider = 'local';
+      motionModelId = real.modelId;
+      motionWidth = real.width ?? 0;
+      motionHeight = real.height ?? 0;
+      motionDurationSec = real.durationSec ?? 0;
+      motionFps = real.fps ?? 8;
+      const realSeed = typeof real.meta['seed'] === 'number' ? (real.meta['seed'] as number) : scene.seed;
+      createProjectAsset(project, {
+        assetId: motionId,
+        kind: 'motion',
+        sceneId: scene.sceneId,
+        relativePath: motionRel,
+        mime: real.mime,
+        bytes,
+        meta: {
+          mock: false,
+          provider: 'local',
+          modelId: real.modelId,
+          mode: 'motion',
+          prompt: scene.prompt,
+          ...(real.width !== undefined ? { width: real.width } : {}),
+          ...(real.height !== undefined ? { height: real.height } : {}),
+          ...(real.durationSec !== undefined ? { durationSec: real.durationSec } : {}),
+          ...(real.fps !== undefined ? { fps: real.fps } : {}),
+          ...(realSeed !== null && realSeed !== undefined ? { seed: realSeed } : {}),
+          params: { sceneId: scene.sceneId, steps: real.params['steps'] ?? null, real: true },
+        },
+      });
+    } else {
+      const motionPath = path.join(workDir, `motion-${scene.sceneId}.mp4`);
+      const motion = await generateMockSceneClip({
+        outputPath: motionPath,
+        project,
+        scene,
+        index: scene.order,
+        total: totalScenes,
+        shouldCancel: () => cancelled(job.jobId),
+      });
+      const motionBytes = (await ingestFile(motionPath, motionRel)).bytes;
+      motionWidth = motion.width;
+      motionHeight = motion.height;
+      motionDurationSec = motion.durationSec;
+      motionFps = motion.fps;
+      createProjectAsset(project, {
+        assetId: motionId,
+        kind: 'motion',
+        sceneId: scene.sceneId,
+        relativePath: motionRel,
+        mime: 'video/mp4',
+        bytes: motionBytes,
+        meta: {
+          mode: 'motion',
+          modelId: 'mock-video',
+          prompt: scene.prompt,
+          width: motion.width,
+          height: motion.height,
+          durationSec: motion.durationSec,
+          fps: motion.fps,
+          ...(scene.seed !== null ? { seed: scene.seed } : {}),
+        },
+      });
+    }
     scene.motionAssetId = motionId;
     scene.status = 'motion_ready';
     persist(project);
@@ -1124,7 +1218,18 @@ async function runSceneRerun(job: JobRecord, project: ProjectRecord): Promise<vo
       relativePath: redrawRel,
       mime: 'video/mp4',
       bytes: redrawBytes,
-      meta: { mode: 'redraw', modelId: 'sd15-lcm', prompt: scene.prompt, width: motion.width, height: motion.height, durationSec: motion.durationSec, fps: motion.fps, ...(scene.seed !== null ? { seed: scene.seed } : {}) },
+      meta: {
+        mock: !motionReal,
+        provider: motionProvider,
+        mode: 'redraw',
+        modelId: motionReal ? motionModelId : 'sd15-lcm',
+        prompt: scene.prompt,
+        width: motionWidth,
+        height: motionHeight,
+        durationSec: motionDurationSec,
+        fps: motionFps,
+        ...(scene.seed !== null ? { seed: scene.seed } : {}),
+      },
     });
     scene.redrawAssetId = redrawId;
     scene.status = 'redraw_ready';
@@ -1161,7 +1266,19 @@ async function runSceneRerun(job: JobRecord, project: ProjectRecord): Promise<vo
       relativePath: clipRel,
       mime: 'video/mp4',
       bytes: clipBytes,
-      meta: { mode: 'post', prompt: scene.prompt, onScreenText: scene.onScreenText, width: motion.width, height: motion.height, durationSec: motion.durationSec, fps: motion.fps, ...(scene.seed !== null ? { seed: scene.seed } : {}) },
+      meta: {
+        mock: !motionReal,
+        provider: motionProvider,
+        mode: 'post',
+        modelId: motionReal ? motionModelId : undefined,
+        prompt: scene.prompt,
+        onScreenText: scene.onScreenText,
+        width: motionWidth,
+        height: motionHeight,
+        durationSec: motionDurationSec,
+        fps: motionFps,
+        ...(scene.seed !== null ? { seed: scene.seed } : {}),
+      },
     });
     scene.clipAssetId = clipId;
     scene.status = 'clip_ready';
@@ -1171,6 +1288,7 @@ async function runSceneRerun(job: JobRecord, project: ProjectRecord): Promise<vo
     jobLog(job.jobId, 'info', 'Cena renderizada — rode "Executar fluxo" para recompor o vídeo final.');
     finishJobDone(job, { sceneId: scene.sceneId, stage, clipAssetId: clipId }, 'Cena renderizada');
   } catch (error) {
+
     if (!isCancelError(error)) markSceneFailed(project, scene, error);
     throw error;
   }

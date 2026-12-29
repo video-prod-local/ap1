@@ -67,6 +67,7 @@ const updateSchema = z
     resolution: z.enum(EDITOR_RESOLUTIONS).optional(),
     fps: z.union([z.literal(24), z.literal(30)]).optional(),
     clips: z.array(clipSchema).max(40, 'A timeline aceita no máximo 40 clipes.').optional(),
+    subtitles: z.string().max(20_000, 'As legendas (SRT) aceitam no máximo 20.000 caracteres.').optional(),
   })
   .strict();
 
@@ -172,6 +173,7 @@ export default class EditorService {
     const { userId: _userId, deletedAt: _deletedAt, ...rest } = project;
     return {
       ...rest,
+      subtitles: typeof rest.subtitles === 'string' ? rest.subtitles : '',
       assets,
       durationSec: editorTimelineDuration(project.clips),
       activeJob,
@@ -199,6 +201,7 @@ export default class EditorService {
       resolution: input.resolution ?? '480p',
       fps: input.fps ?? 24,
       clips: [],
+      subtitles: '',
       exportAssetId: null,
       createdAt: now,
       updatedAt: now,
@@ -221,6 +224,7 @@ export default class EditorService {
     if (input.resolution !== undefined) patch.resolution = input.resolution;
     if (input.fps !== undefined) patch.fps = input.fps;
     if (input.clips !== undefined) patch.clips = normalizeClips(userId, input.clips);
+    if (input.subtitles !== undefined) patch.subtitles = input.subtitles;
     const updated = EditorRepository.update(editorProjectId, patch);
     return EditorService.toView(updated ?? project);
   }

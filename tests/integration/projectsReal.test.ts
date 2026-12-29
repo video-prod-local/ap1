@@ -265,4 +265,41 @@ test('Projetos com mídia real (ENGINE_MODE=local): keyframes e vídeo reais, QA
   const bytes = new Uint8Array(await finalFile.arrayBuffer());
   assert.ok(bytes.length > 1000);
   assert.equal(String.fromCharCode(...bytes.slice(4, 8)), 'ftyp');
+
+  // --- rerun por cena com mídia real -------------------------------------------
+  const scene = (project.scenes as any[])[0];
+  const renderRes = await postJson<any>(srv.baseUrl, `/api/v1/projects/${projectId}/scenes/${scene.sceneId}/rerun`, { stage: 'render' });
+  assert.equal(renderRes.status, 202, JSON.stringify(renderRes.body));
+  await drainQueue(10);
+  const renderJob = await api<any>(srv.baseUrl, `/api/v1/jobs/${renderRes.body.data.job.jobId}`);
+  assert.equal(renderJob.body.data.status, 'done', JSON.stringify(renderJob.body.data.error));
+  assert.ok((renderJob.body.data.logs as any[]).some((entry) => String(entry.message).includes('Movimento real com')), 'log de movimento real no rerun');
+  const afterRender = (await api<any>(srv.baseUrl, `/api/v1/projects/${projectId}`)).body.data;
+  const sceneAfterRender = (afterRender.scenes as any[]).find((item) => item.sceneId === scene.sceneId);
+  assert.equal(sceneAfterRender.status, 'clip_ready');
+  assert.notEqual(sceneAfterRender.clipAssetId, scene.clipAssetId);
+  assert.notEqual(sceneAfterRender.motionAssetId, scene.motionAssetId);
+  for (const assetId of [sceneAfterRender.motionAssetId, sceneAfterRender.redrawAssetId, sceneAfterRender.clipAssetId]) {
+    const asset = afterRender.assets[assetId];
+    assert.ok(asset, `asset ${assetId} presente`);
+    assert.equal(asset.meta.mock, false);
+    assert.equal(asset.meta.provider, 'local');
+    assert.equal(asset.meta.modelId, 'animatediff-lightning');
+  }
+
+  const keyframeRes = await postJson<any>(srv.baseUrl, `/api/v1/projects/${projectId}/scenes/${scene.sceneId}/rerun`, { stage: 'keyframe' });
+  assert.equal(keyframeRes.status, 202, JSON.stringify(keyframeRes.body));
+  await drainQueue(10);
+  const keyframeJob = await api<any>(srv.baseUrl, `/api/v1/jobs/${keyframeRes.body.data.job.jobId}`);
+  assert.equal(keyframeJob.body.data.status, 'done', JSON.stringify(keyframeJob.body.data.error));
+  assert.ok((keyframeJob.body.data.logs as any[]).some((entry) => String(entry.message).includes('Keyframe real com')), 'log de keyframe real no rerun');
+  const afterKeyframe = (await api<any>(srv.baseUrl, `/api/v1/projects/${projectId}`)).body.data;
+  const sceneAfterKeyframe = (afterKeyframe.scenes as any[]).find((item) => item.sceneId === scene.sceneId);
+  assert.notEqual(sceneAfterKeyframe.keyframeAssetId, scene.keyframeAssetId);
+  const newKeyframe = afterKeyframe.assets[sceneAfterKeyframe.keyframeAssetId];
+  assert.equal(newKeyframe.meta.mock, false);
+  assert.equal(newKeyframe.meta.provider, 'local');
+  assert.equal(newKeyframe.meta.modelId, 'dreamshaper-8');
+  assert.equal(newKeyframe.mime, 'image/png');
+  assert.equal(newKeyframe.meta.params.real, true);
 });

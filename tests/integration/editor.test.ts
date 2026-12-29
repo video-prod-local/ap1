@@ -198,6 +198,20 @@ test('editor: exportação via ffmpeg (job editor_export) gera MP4 na biblioteca
   });
   assert.equal(patch.status, 200, JSON.stringify(patch.body));
 
+  // Legendas SRT: validação de tamanho e gravação junto com o projeto
+  const tooLongSubtitles = await api<any>(srv.baseUrl, `/api/v1/editor/${project.editorProjectId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ subtitles: 'x'.repeat(20_001) }),
+  });
+  assert.equal(tooLongSubtitles.status, 400);
+  const subtitlesSrt = '1\n00:00:00,200 --> 00:00:01,200\nOlá legendas do Estúdio Local\n\n2\n00:00:01,300 --> 00:00:01,950\nSegunda legenda\n';
+  const patchSubs = await api<any>(srv.baseUrl, `/api/v1/editor/${project.editorProjectId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ subtitles: subtitlesSrt }),
+  });
+  assert.equal(patchSubs.status, 200, JSON.stringify(patchSubs.body));
+  assert.equal(patchSubs.body.data.subtitles, subtitlesSrt);
+
   // Frame de um clipe de vídeo (ffmpeg): vira asset `reference` PNG na biblioteca
   const videoClip = (patch.body.data.clips as any[]).find((clip) => clip.kind === 'video');
   const frameRes = await postJson<any>(srv.baseUrl, `/api/v1/editor/${project.editorProjectId}/frame`, { clipId: videoClip.clipId, timeSec: 0.3 });
@@ -246,6 +260,7 @@ test('editor: exportação via ffmpeg (job editor_export) gera MP4 na biblioteca
   assert.equal(asset.meta.fps, 24);
   assert.ok(Math.abs(Number(asset.meta.durationSec) - 2) < 0.05, `duração exportada: ${asset.meta.durationSec}`);
   assert.equal(asset.meta.params.texts, 1);
+  assert.equal(asset.meta.params.subtitles, 2);
   assert.equal(asset.meta.params.hasAudio, true);
   assert.equal(asset.originalName, 'Exportação.mp4');
 

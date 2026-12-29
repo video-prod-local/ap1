@@ -98,6 +98,7 @@ export async function runEditorExportJob(job: JobRecord): Promise<void> {
         editorProjectId: project.editorProjectId,
         clips: result.clipsUsed,
         texts: result.texts,
+        subtitles: result.subtitles,
         hasAudio: result.hasAudio,
       },
     };
@@ -134,7 +135,7 @@ export async function runEditorExportJob(job: JobRecord): Promise<void> {
     JobRepository.appendLog(job.jobId, {
       at: now,
       level: 'info',
-      message: `Exportado em ${elapsedSec}s — ${result.width}x${result.height}, ${result.fps} fps, ${result.durationSec}s.`,
+      message: `Exportado em ${elapsedSec}s — ${result.width}x${result.height}, ${result.fps} fps, ${result.durationSec}s${result.subtitles > 0 ? `, ${result.subtitles} legenda(s)` : ''}.`,
     });
   } catch (error) {
     const finishedAt = nowIso();
