@@ -67,6 +67,7 @@ def handle(cmd):
             "bits": bits,
             "contextTokens": int(options.get("contextTokens") or 2048),
             "loads": LOADS,
+            "pipeline": model.get("pipeline") or "sd15",
         }
         meta = {
             "modelId": model_id,
@@ -121,14 +122,50 @@ def handle(cmd):
         emit({"type": "progress", "id": rid, "percent": 50, "message": "Gerando imagem (passo 1/2)…"})
         out_dir = job.get("outputDir")
         os.makedirs(out_dir, exist_ok=True)
-        out_path = os.path.join(out_dir, "result.png")
-        with open(out_path, "wb") as handle_file:
-            handle_file.write(PNG)
         context_entries = 0
         ctx = job.get("contextFile")
         if ctx and os.path.isfile(ctx):
             with open(ctx, "r", encoding="utf-8") as handle_file:
                 context_entries = sum(1 for line in handle_file if line.strip())
+        if (job.get("task") == "txt2video") or (rec.get("pipeline") == "animatediff"):
+            out_path = os.path.join(out_dir, "result.mp4")
+            with open(out_path, "wb") as handle_file:
+                handle_file.write(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\x00" * 64)
+            frames = int(job.get("frames") or 16)
+            fps = float(job.get("fps") or 8)
+            width = int(job.get("width") or 854)
+            height = int(job.get("height") or 480)
+            duration = round(frames / fps, 2)
+            emit({
+                "type": "result",
+                "id": rid,
+                "files": [{"path": os.path.abspath(out_path), "mime": "video/mp4", "kind": "video", "width": width, "height": height, "durationSec": duration, "fps": fps}],
+                "meta": {
+                    "device": "FakePoolRuntime",
+                    "steps": job.get("steps"),
+                    "guidance": job.get("guidance"),
+                    "seed": job.get("seed"),
+                    "width": width,
+                    "height": height,
+                    "frames": frames,
+                    "fps": fps,
+                    "durationSec": duration,
+                    "quantizationBits": rec["bits"],
+                    "memoryTier": "gpu_full",
+                    "memoryTierLabel": "GPU inteira (Fake)",
+                    "contextTokens": rec["contextTokens"],
+                    "contextFileEntries": context_entries,
+                    "elapsedSec": 0.1,
+                    "loadSec": 0.1,
+                    "task": job.get("task"),
+                    "pipeline": rec.get("pipeline"),
+                    "loads": rec.get("loads"),
+                },
+            })
+            return True
+        out_path = os.path.join(out_dir, "result.png")
+        with open(out_path, "wb") as handle_file:
+            handle_file.write(PNG)
         emit({
             "type": "result",
             "id": rid,

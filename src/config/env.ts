@@ -43,8 +43,11 @@ const envSchema = z.object({
   // Runtime local (processo Python filho controlado pela API; sem ComfyUI, sem serviços externos)
   RUNTIME_PYTHON: z.string().default('python'),
   RUNTIME_SCRIPT: z.string().default('runtime/estudio_runtime.py'),
-  // Runtime de áudio (narração TTS — Piper ONNX em CPU; roda por take).
+  // Runtime de áudio (narração TTS — Piper/Kokoro ONNX em CPU; roda por take).
   RUNTIME_AUDIO_SCRIPT: z.string().default('runtime/estudio_audio.py'),
+  // Runtime de LLM local (roteiro e QA dos projetos — transformers/torch em CPU).
+  RUNTIME_LLM_SCRIPT: z.string().default('runtime/estudio_llm.py'),
+  RUNTIME_LLM_TIMEOUT_MS: z.coerce.number().int().positive().default(300000),
   RUNTIME_LIBS_DIR: z.string().default('runtime/pylibs'),
   RUNTIME_DEVICE: z.enum(['auto', 'dml', 'cpu']).default('auto'),
   RUNTIME_TIMEOUT_MS: z.coerce.number().int().positive().default(1800000),
@@ -78,7 +81,7 @@ const envSchema = z.object({
 
   // LLM / QA (roteiro e avaliação — também rodam no nosso runtime na Fase 3B)
   LLM_MODE: z.enum(['mock', 'local']).default('mock'),
-  LLM_MODEL: z.string().default('local-model'),
+  LLM_MODEL: z.string().default('qwen2.5-0.5b-instruct'),
   QA_MODE: z.enum(['mock', 'local']).default('mock'),
 });
 

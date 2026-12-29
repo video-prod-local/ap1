@@ -36,6 +36,8 @@ import ctypes
 import gc
 import json
 import os
+import shutil
+import subprocess
 import sys
 import time
 import traceback
@@ -54,7 +56,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 GB = 1024 ** 3
-SUPPORTED_PIPELINES = ("sd15", "sd15-lcm", "sd-turbo")
+SUPPORTED_PIPELINES = ("sd15", "sd15-lcm", "sd-turbo", "animatediff")
 
 _REQ_ID = None
 
@@ -269,10 +271,15 @@ def build_plan(job, vram_bytes, ram_avail_bytes, device, device_name_str, weight
     bits_list = [16, 8, 4, 2, 1] if requested == "auto" else [requested]
     forced = (os.environ.get("ESTUDIO_RUNTIME_FORCE_TIER") or "").strip().lower() or None
 
-    if device.type == "cpu":
-        tiers = ["ram"]
-    elif forced:
+    pipeline = (job.get("pipeline") or "sd15").strip()
+    if forced:
         tiers = [forced]
+    elif pipeline == "animatediff":
+        # AnimateDiff (vídeo) só roda com o pipeline inteiro na GPU: o decode do
+        # VAE acontece dentro do pipeline e o tier RAM em CPU seria inviável.
+        tiers = ["gpu_full"] if device.type != "cpu" else []
+    elif device.type == "cpu":
+        tiers = ["ram"]
     else:
         # gpu_blocks (streaming de blocos do UNet) é experimental e MUITO lento no
         # DirectML; no automático tentamos GPU inteira → GPU parcial → RAM/CPU.
@@ -296,17 +303,12 @@ def build_plan(job, vram_bytes, ram_avail_bytes, device, device_name_str, weight
     #   2) só então 4 bits (experimental) em GPU inteira → GPU parcial → RAM;
     #   3) por último 2 e 1 bits (experimentais, qualidade baixa) nos mesmos tiers.
     if requested == "auto":
-        if device.type == "cpu":
-            ordered = [(bits, "ram") for bits in (16, 8, 4, 2, 1)]
-        elif forced:
-            ordered = [(bits, forced) for bits in (16, 8, 4, 2, 1)]
-        else:
-            preferred_tiers = ["gpu_full", "gpu_partial", "ram"]
-            ordered = []
-            for pair in ((16, 8), (4,), (2,), (1,)):
-                for tier in preferred_tiers:
-                    for bits in pair:
-                        ordered.append((bits, tier))
+        preferred_tiers = tiers if tiers else []
+        ordered = []
+        for pair in ((16, 8), (4,), (2,), (1,)):
+            for tier in preferred_tiers:
+                for bits in pair:
+                    ordered.append((bits, tier))
     else:
         ordered = [(bits_list[0], tier) for tier in tiers]
 
@@ -331,6 +333,7 @@ def build_plan(job, vram_bytes, ram_avail_bytes, device, device_name_str, weight
         "contextTokens": context_tokens,
         "requestedQuantization": requested,
         "device": device_name_str,
+        "pipeline": pipeline,
         "candidates": candidates,
         "rejected": rejected,
     }
@@ -350,7 +353,10 @@ def insufficient_message(info):
             " Outros modelos já carregados ocupam ~%.2f GB de VRAM e ~%.2f GB de RAM — ejete um deles em Motor → Modelos carregados e tente de novo."
             % (info.get("reservedVramGb", 0), info.get("reservedRamGb", 0))
         )
-    message += " Tente uma quantização menor (8, 4, 2 ou 1 bit), reduza a resolução/etapas ou feche outros programas."
+    if info.get("pipeline") == "animatediff":
+        message += " Para vídeo (AnimateDiff) é preciso GPU: escolha 8/4 bits ou use o modelo de vídeo “Simulado”."
+    else:
+        message += " Tente uma quantização menor (8, 4, 2 ou 1 bit), reduza a resolução/etapas ou feche outros programas."
     return message
 
 
@@ -398,6 +404,93 @@ def load_with_variants(model_dir, dtype, torch):
     raise last_error if last_error else RuntimeError("Não foi possível carregar o modelo.")
 
 
+def load_animatediff(model_dir, dtype, torch):
+    """Carrega o pipeline AnimateDiff (SD 1.5 + motion adapter Lightning).
+
+    O checkpoint de movimento fica em `modelDir/motion/*.safetensors` (formato
+    MotionAdapter — ex.: animatediff_lightning_4step_diffusers.safetensors).
+    """
+    import glob
+
+    from diffusers import AnimateDiffPipeline, MotionAdapter
+    from safetensors.torch import load_file
+
+    motion_files = sorted(glob.glob(os.path.join(model_dir, "motion", "*.safetensors")))
+    if not motion_files:
+        raise PlanError(
+            "Checkpoint de movimento (motion adapter) não encontrado em %s." % os.path.join(model_dir, "motion"),
+            memory_related=False,
+            code="MODEL_NOT_FOUND",
+        )
+    state = load_file(motion_files[0])
+    adapter = MotionAdapter()
+    adapter.load_state_dict(state, strict=True)
+    adapter = adapter.to(dtype)
+
+    last_error = None
+    for variant in ("fp16", None):
+        try:
+            kwargs = dict(motion_adapter=adapter, torch_dtype=dtype, local_files_only=True, low_cpu_mem_usage=False)
+            if variant:
+                kwargs["variant"] = variant
+            return AnimateDiffPipeline.from_pretrained(model_dir, **kwargs)
+        except Exception as exc:  # noqa: BLE001
+            last_error = exc
+    raise last_error if last_error else RuntimeError("Não foi possível carregar o pipeline AnimateDiff.")
+
+
+def install_chunked_sdpa(limit_bytes=220 * 1024 * 1024):
+    """Troca `F.scaled_dot_product_attention` por uma versão em blocos.
+
+    No DirectML (sem flash attention) o SDPA matemático materializa a matriz de
+    atenção inteira: no AnimateDiff (16 quadros, 2304 tokens no nível 64×64) isso
+    passa de 1,3 GB e estoura a VRAM. A versão em blocos divide o batch (quadros)
+    ou as queries para limitar cada bloco a ~220 MB sem mudar o resultado.
+    """
+    import torch
+    import torch.nn.functional as F
+
+    current = F.scaled_dot_product_attention
+    if getattr(current, "_estudio_chunked", False):
+        return
+    original = current
+
+    def chunked(query, key, value, attn_mask=None, dropout_p=0.0, is_causal=False, scale=None, **kwargs):
+        try:
+            shape = query.shape
+            if len(shape) != 4:
+                return original(query, key, value, attn_mask=attn_mask, dropout_p=dropout_p, is_causal=is_causal, scale=scale, **kwargs)
+            b, h, lq, _d = shape
+            lk = key.shape[-2]
+            elem = query.element_size()
+            if b * h * lq * lk * elem <= limit_bytes:
+                return original(query, key, value, attn_mask=attn_mask, dropout_p=dropout_p, is_causal=is_causal, scale=scale, **kwargs)
+            if b > 1:
+                chunk_b = max(1, int(limit_bytes // max(1, h * lq * lk * elem)))
+                outputs = []
+                for start in range(0, b, chunk_b):
+                    end = min(b, start + chunk_b)
+                    mask = attn_mask[start:end] if attn_mask is not None and attn_mask.shape[0] == b else attn_mask
+                    k = key[start:end] if key.shape[0] == b else key
+                    v = value[start:end] if value.shape[0] == b else value
+                    outputs.append(original(query[start:end], k, v, attn_mask=mask, dropout_p=dropout_p, is_causal=is_causal, scale=scale, **kwargs))
+                return torch.cat(outputs, dim=0)
+            chunk_q = max(1, int(limit_bytes // max(1, b * h * lk * elem)))
+            outputs = []
+            for start in range(0, lq, chunk_q):
+                end = min(lq, start + chunk_q)
+                mask = attn_mask[..., start:end, :] if attn_mask is not None and attn_mask.shape[-2] == lq else attn_mask
+                outputs.append(
+                    original(query[:, :, start:end, :], key, value, attn_mask=mask, dropout_p=dropout_p, is_causal=is_causal, scale=scale, **kwargs)
+                )
+            return torch.cat(outputs, dim=2)
+        except Exception:  # noqa: BLE001
+            return original(query, key, value, attn_mask=attn_mask, dropout_p=dropout_p, is_causal=is_causal, scale=scale, **kwargs)
+
+    chunked._estudio_chunked = True  # type: ignore[attr-defined]
+    F.scaled_dot_product_attention = chunked  # type: ignore[assignment]
+
+
 def _make_studio_lcm_scheduler():
     """LCMScheduler com correção para o DirectML.
 
@@ -437,6 +530,14 @@ def configure_scheduler(pipe, pipeline):
             return "LCMScheduler"
         except Exception as exc:  # noqa: BLE001
             raise PlanError("Não foi possível configurar o scheduler LCM: %s" % str(exc)[:200], memory_related=False)
+    if pipeline == "animatediff":
+        try:
+            from diffusers import EulerDiscreteScheduler
+
+            pipe.scheduler = EulerDiscreteScheduler.from_config(pipe.scheduler.config, timestep_spacing="trailing", beta_schedule="linear")
+            return "EulerDiscreteScheduler"
+        except Exception as exc:  # noqa: BLE001
+            raise PlanError("Não foi possível configurar o scheduler do AnimateDiff: %s" % str(exc)[:200], memory_related=False)
     if pipeline == "sd-turbo":
         try:
             from diffusers import EulerAncestralDiscreteScheduler
@@ -587,7 +688,12 @@ def create_loaded(job, plan, torch, device, device_name_str, torch_directml, inf
 
     try:
         try:
-            pipe = load_with_variants(model_dir, dtype, torch)
+            if pipeline == "animatediff":
+                pipe = load_animatediff(model_dir, dtype, torch)
+            else:
+                pipe = load_with_variants(model_dir, dtype, torch)
+        except PlanError:
+            raise
         except Exception as exc:  # noqa: BLE001
             raise PlanError("Falha ao carregar o modelo: %s" % str(exc)[:300], memory_related=is_memory_error(exc))
 
@@ -602,11 +708,16 @@ def create_loaded(job, plan, torch, device, device_name_str, torch_directml, inf
 
         scheduler_name = configure_scheduler(pipe, pipeline)
 
-        for method in ("enable_attention_slicing", "enable_vae_slicing"):
+        slice_methods = ("enable_attention_slicing", "enable_vae_slicing")
+        if pipeline == "animatediff":
+            slice_methods = ("enable_attention_slicing", "enable_vae_slicing", "enable_vae_tiling")
+        for method in slice_methods:
             try:
                 getattr(pipe, method)()
             except Exception:  # noqa: BLE001
                 pass
+        if pipeline == "animatediff" and device.type != "cpu":
+            install_chunked_sdpa()
         try:
             pipe.set_progress_bar_config(disable=True)
         except Exception:  # noqa: BLE001
@@ -701,8 +812,171 @@ def load_with_fallback(job, torch, device, device_name_str, torch_directml, vram
     raise PlanError(message, memory_related=True, tried=tried, code=code)
 
 
+def generate_video_with_entry(entry, job, torch, device, torch_directml, context_entries=0):
+    """Gera um clipe curto (AnimateDiff) reutilizando o pipeline carregado.
+
+    Gera nativamente até `nativeMaxSide` (512 px; ex.: 512×288) e o ffmpeg
+    amplia para a resolução pedida (ex.: 854×480) e codifica H.264 MP4.
+    """
+    pipe = entry["pipe"]
+    tier = entry["tier"]
+    bits = entry["bits"]
+    device_label = entry["deviceLabel"]
+    task = job.get("task") or "txt2video"
+    if task != "txt2video":
+        raise PlanError("O modelo AnimateDiff gera vídeo a partir de texto (t2v); a tarefa \"%s\" não é suportada." % task, memory_related=False)
+    output_dir = job.get("outputDir")
+    if not output_dir:
+        raise PlanError("Job sem outputDir.", memory_related=False)
+    os.makedirs(output_dir, exist_ok=True)
+
+    frames_n = max(2, int(job.get("frames") or 16))
+    fps = float(job.get("fps") or 8)
+    steps = max(1, int(job.get("steps") or 4))
+    guidance = float(job.get("guidance") if job.get("guidance") is not None else 1.0)
+    seed = int(job.get("seed") or 0)
+    out_w = max(64, int(job.get("width") or 854))
+    out_h = max(64, int(job.get("height") or 480))
+    max_side = int(job.get("nativeMaxSide") or 512)
+    factor = min(1.0, float(max_side) / float(max(out_w, out_h)))
+    native_w = max(64, int(round(out_w * factor / 8.0)) * 8)
+    native_h = max(64, int(round(out_h * factor / 8.0)) * 8)
+    prompt = job.get("prompt") or ""
+    negative = job.get("negativePrompt") or None
+    generator = torch.Generator(device="cpu").manual_seed(seed)
+
+    progress(8, "Preparando vídeo (%d quadros · %dx%d nativo → %dx%d)…" % (frames_n, native_w, native_h, out_w, out_h))
+
+    def on_step(_pipe, step, _timestep, callback_kwargs):
+        percent = 12 + int(68 * (step + 1) / max(1, steps))
+        progress(percent, "Gerando vídeo (passo %d/%d)…" % (step + 1, steps))
+        return callback_kwargs
+
+    gen_started = time.time()
+    try:
+        call_kwargs = dict(
+            prompt=prompt,
+            num_frames=frames_n,
+            height=native_h,
+            width=native_w,
+            num_inference_steps=steps,
+            guidance_scale=guidance,
+            generator=generator,
+            callback_on_step_end=on_step,
+            decode_chunk_size=4,
+            output_type="pil",
+        )
+        if negative and guidance > 1.0:
+            call_kwargs["negative_prompt"] = negative
+        result = pipe(**call_kwargs)
+        frames = result.frames[0]
+    except Exception as exc:  # noqa: BLE001
+        raise PlanError(str(exc)[:400] or exc.__class__.__name__, memory_related=is_memory_error(exc))
+
+    progress(84, "Decodificando quadros…")
+    frames_dir = os.path.join(output_dir, "frames")
+    if os.path.isdir(frames_dir):
+        shutil.rmtree(frames_dir, ignore_errors=True)
+    os.makedirs(frames_dir, exist_ok=True)
+    for index, frame in enumerate(frames):
+        frame.save(os.path.join(frames_dir, "frame_%04d.png" % index))
+
+    progress(90, "Codificando vídeo (MP4 H.264 %dx%d · %g fps)…" % (out_w, out_h, fps))
+    out_path = os.path.join(output_dir, "result.mp4")
+    ffmpeg = (os.environ.get("ESTUDIO_FFMPEG") or "ffmpeg").strip() or "ffmpeg"
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-framerate",
+        "%g" % fps,
+        "-i",
+        os.path.join(frames_dir, "frame_%04d.png"),
+        "-vf",
+        "scale=%d:%d:flags=lanczos,format=yuv420p" % (out_w, out_h),
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "20",
+        "-movflags",
+        "+faststart",
+        "-t",
+        "%.3f" % (len(frames) / fps),
+        out_path,
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    except FileNotFoundError:
+        raise PlanError("ffmpeg não encontrado para codificar o vídeo (instale o ffmpeg ou ajuste FFMPEG_PATH).", memory_related=False, code="FFMPEG_UNAVAILABLE")
+    except Exception as exc:  # noqa: BLE001
+        raise PlanError("Falha ao executar o ffmpeg: %s" % str(exc)[:200], memory_related=False, code="FFMPEG_UNAVAILABLE")
+    if proc.returncode != 0 or not os.path.isfile(out_path):
+        raise PlanError(
+            "O ffmpeg não conseguiu codificar o vídeo: %s" % ((proc.stderr or "").strip()[-300:] or "erro desconhecido"),
+            memory_related=False,
+            code="FFMPEG_UNAVAILABLE",
+        )
+    shutil.rmtree(frames_dir, ignore_errors=True)
+
+    elapsed = time.time() - gen_started
+    duration = round(len(frames) / fps, 2)
+    log(
+        "Vídeo concluído em %.1f s (%d quadros, %dx%d a partir de %dx%d, %d passos, seed %d, plano %s · %d bits)"
+        % (elapsed, len(frames), out_w, out_h, native_w, native_h, steps, seed, tier, bits)
+    )
+    info = entry["info"]
+    meta = {
+        "device": device_label,
+        "steps": steps,
+        "guidance": guidance,
+        "seed": seed,
+        "width": out_w,
+        "height": out_h,
+        "nativeWidth": native_w,
+        "nativeHeight": native_h,
+        "frames": len(frames),
+        "fps": fps,
+        "durationSec": duration,
+        "elapsedSec": round(elapsed, 1),
+        "loadSec": round(entry["loadSec"], 1),
+        "memoryTier": tier,
+        "memoryTierLabel": TIER_LABELS.get(tier, tier),
+        "quantizationBits": bits,
+        "quantizedLayers": entry["quantizedLayers"],
+        "scheduler": entry["scheduler"],
+        "pipeline": "animatediff",
+        "precision": entry["precision"],
+        "vramBudgetGb": info.get("vramBudgetGb"),
+        "ramAvailGb": info.get("ramAvailGb"),
+        "weightsFp16Bytes": info.get("weightsFp16Bytes"),
+        "contextTokens": info.get("contextTokens"),
+        "contextFileEntries": context_entries,
+        "fallbackAttempts": entry.get("tried", []),
+    }
+    return {
+        "files": [
+            {
+                "path": os.path.abspath(out_path),
+                "mime": "video/mp4",
+                "kind": "video",
+                "width": out_w,
+                "height": out_h,
+                "durationSec": duration,
+                "fps": fps,
+            }
+        ],
+        "meta": meta,
+    }
+
+
 def generate_with_entry(entry, job, torch, device, torch_directml, context_entries=0, context_chars=0):
-    """Gera uma imagem reutilizando o pipeline já carregado em `entry`."""
+    """Gera uma imagem/vídeo reutilizando o pipeline já carregado em `entry`."""
+    if entry["pipeline"] == "animatediff":
+        return generate_video_with_entry(entry, job, torch, device, torch_directml, context_entries)
     from PIL import Image
     from diffusers import StableDiffusionImg2ImgPipeline
 

@@ -79,8 +79,8 @@ export default class EngineService {
         drawtext: ffmpeg.drawtext,
         path: ffmpeg.path,
       },
-      llm: { mode: env.LLM_MODE, model: env.LLM_MODEL },
-      qa: { mode: env.QA_MODE },
+      llm: { mode: env.LLM_MODE, model: env.LLM_MODEL, script: env.RUNTIME_LLM_SCRIPT },
+      qa: { mode: env.QA_MODE, model: env.LLM_MODEL },
       storage: {
         dir: storageRoot(),
         dataFile: dataFilePath() === ':memory:' ? ':memory:' : env.DATA_FILE,

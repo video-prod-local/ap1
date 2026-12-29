@@ -39,7 +39,7 @@ export interface LoadOptions {
 export interface LoadedModelView {
   modelId: string;
   name: string;
-  kind: 'image' | 'video' | 'audio';
+  kind: 'image' | 'video' | 'audio' | 'text';
   options: LoadOptions;
   pipeline: string;
   precision: string;
@@ -150,7 +150,7 @@ export function normalizeLoadOptions(model: ModelSpec, input: { quantization?: u
 }
 
 export function supportedPipelineLabel(): string {
-  return 'sd15, sd15-lcm e sd-turbo';
+  return 'imagem sd15, sd15-lcm e sd-turbo; vídeo animatediff';
 }
 
 export class RuntimePool {
@@ -234,21 +234,28 @@ export class RuntimePool {
     if (!runtime || !model.install) {
       throw new ApiError(400, 'VALIDATION_ERROR', `O modelo "${model.name}" é simulado e não pode ser carregado no runtime local.`);
     }
-    if (model.kind !== 'image') {
+    if (model.kind === 'audio') {
       throw new ApiError(
         400,
         'VALIDATION_ERROR',
-        `"${model.name}" é um modelo de ${model.kind === 'audio' ? 'áudio (carregado sob demanda a cada narração, ~1,5 s)' : 'vídeo'} — os modelos carregados do Motor são os de imagem.`,
+        `"${model.name}" é um modelo de áudio: a narração carrega a voz sob demanda a cada take (~1,5 s) e não precisa ficar carregado no Motor.`,
+      );
+    }
+    if (model.kind === 'text') {
+      throw new ApiError(
+        400,
+        'VALIDATION_ERROR',
+        `"${model.name}" é um LLM local: ele roda em CPU sob demanda nos Projetos (roteiro/QA) e não entra no pool de modelos carregados.`,
       );
     }
     if (!model.routes.some((route) => route.provider === 'local')) {
       throw ApiError.badRequest(`O modelo "${model.name}" não tem rota de execução local no catálogo.`, 'VALIDATION_ERROR');
     }
-    if (!isPipelineSupported(runtime.pipeline, 'image')) {
+    if (!isPipelineSupported(runtime.pipeline, model.kind)) {
       throw new ApiError(
         409,
         'PIPELINE_UNSUPPORTED',
-        `O runtime local ainda não executa o pipeline "${runtime.pipeline}" (suportados: ${supportedPipelineLabel()}).`,
+        `O runtime local ainda não executa o pipeline "${runtime.pipeline}" para ${model.kind === 'video' ? 'vídeo' : 'imagem'} (suportados: ${supportedPipelineLabel()}).`,
         { modelId: model.id, pipeline: runtime.pipeline },
       );
     }
@@ -342,7 +349,7 @@ export class RuntimePool {
     }, 250);
 
     try {
-      const task = input.mode === 'i2i' ? 'img2img' : 'txt2img';
+      const task = input.mode === 'i2i' ? 'img2img' : input.kind === 'video' ? 'txt2video' : 'txt2img';
       const startMedia = input.media.find((item) => item.role === 'start_image');
       const params = input.params;
       const job = {
@@ -362,6 +369,9 @@ export class RuntimePool {
         quantization: options.quantization,
         contextTokens: options.contextTokens,
         contextFile: input.contextFile ?? null,
+        frames: input.resolved.frames ?? null,
+        fps: input.resolved.fps ?? null,
+        nativeMaxSide: runtime.nativeMaxSide ?? null,
       };
 
       let terminal: RuntimeEvent | null = null;
@@ -474,6 +484,7 @@ export class RuntimePool {
           ESTUDIO_RUNTIME_LIBS: libsDir,
           ESTUDIO_GPU_VRAM_GB: String(env.RUNTIME_GPU_VRAM_GB),
           ESTUDIO_RUNTIME_FORCE_TIER: env.RUNTIME_FORCE_TIER,
+          ESTUDIO_FFMPEG: env.FFMPEG_PATH,
         },
         stdio: ['pipe', 'pipe', 'pipe'],
       });

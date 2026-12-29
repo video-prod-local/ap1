@@ -12,7 +12,7 @@ import { z } from 'zod';
 export const paramTypeSchema = z.enum(['enum', 'int', 'float', 'bool', 'seed', 'text']);
 export const paramUiSchema = z.enum(['aspect', 'segmented', 'slider', 'switch', 'seed', 'default']);
 export const paramGroupSchema = z.enum(['basic', 'advanced']);
-export const modelKindSchema = z.enum(['video', 'image', 'audio']);
+export const modelKindSchema = z.enum(['video', 'image', 'audio', 'text']);
 export const modelStatusSchema = z.enum(['active', 'preview', 'disabled']);
 export const licenseTierSchema = z.enum(['open_permissive', 'open_restricted', 'non_commercial']);
 export const providerNameSchema = z.enum(['mock', 'local']);
@@ -60,8 +60,10 @@ export const routeSpecSchema = z.strictObject({
 
 /** Pipeline que o NOSSO runtime local executa (Python filho). */
 export const runtimeSpecSchema = z.strictObject({
-  pipeline: z.enum(['sd15', 'sd15-lcm', 'sdxl', 'sd-turbo', 'animatediff', 'piper']).default('sd15'),
+  pipeline: z.enum(['sd15', 'sd15-lcm', 'sdxl', 'sd-turbo', 'animatediff', 'piper', 'kokoro', 'llm']).default('sd15'),
   precision: z.enum(['fp16', 'fp32']).default('fp16'),
+  /** Lado maior nativo de geração (modelos de vídeo geram em 512 px e ampliam via ffmpeg). */
+  nativeMaxSide: z.number().int().positive().optional(),
 });
 
 /** Arquivos que o Hub de Modelos baixa de um repositório público (ex.: Hugging Face). */
@@ -72,6 +74,9 @@ export const installFileSchema = z.strictObject({
   dest: z.string().min(1).optional(),
   sizeBytes: z.number().int().positive().optional(),
   sha256: z.string().regex(/^[a-f0-9]{64}$/i, 'sha256 inválido').optional(),
+  /** Repositório de origem alternativo (ex.: motion adapter/LoRA de outro repo público). */
+  repo: z.string().min(1).optional(),
+  revision: z.string().min(1).optional(),
 });
 
 export const installSpecSchema = z.strictObject({

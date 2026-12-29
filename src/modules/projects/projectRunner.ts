@@ -7,6 +7,9 @@ import { projectDimensions } from '../../helpers/dimensions.ts';
 import { absolutePathOf, fileUrl, ingestFile, projectRelativePath, removeWorkDir, saveBuffer, workDirForJob } from '../../providers/storage/local.ts';
 import { composeMockFinalVideo, generateMockSceneClip, mockEvaluateQa, mockStoryboardScenes, writeKeyframeSvg } from '../../providers/engine/projectMock.ts';
 import { RunCancelledError } from '../../providers/engine/types.ts';
+import { runLocalLlm } from '../../providers/llm/localLlm.ts';
+import { buildQaMessages, buildScenesFromDrafts, buildStoryboardMessages, parseQaResult, parseStoryboardDrafts } from '../../providers/llm/structured.ts';
+import { ensureProjectContextFile } from '../context/contextStore.ts';
 import AssetRepository from '../assets/assetRepository.ts';
 import JobRepository from '../jobs/jobRepository.ts';
 import ProjectRepository from './projectRepository.ts';
@@ -206,6 +209,94 @@ function handleJobError(job: JobRecord, project: ProjectRecord, error: unknown):
   persist(project);
 }
 
+// --- LLM local (roteiro e QA) — contexto lido do arquivo do projeto ---------
+
+type ProgressFn = (update: { percent: number; message?: string }) => void;
+
+function isInvalidLlmOutput(error: unknown): boolean {
+  return error instanceof ApiError && error.code === 'LLM_INVALID_OUTPUT';
+}
+
+const STRICT_RETRY_SUFFIX = '\n\nIMPORTANTE: sua resposta anterior não foi aceita. Responda SOMENTE com JSON válido, sem markdown e sem nenhum texto fora do JSON.';
+
+async function generateStoryboardWithLocalLlm(
+  project: ProjectRecord,
+  sceneCount: number,
+  job: JobRecord,
+  onProgress: ProgressFn,
+): Promise<SceneDoc[]> {
+  const { system, prompt } = buildStoryboardMessages(project, sceneCount);
+  const contextFile = ensureProjectContextFile(project);
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const result = await runLocalLlm({
+      task: 'storyboard',
+      system,
+      prompt: attempt === 0 ? prompt : `${prompt}${STRICT_RETRY_SUFFIX}`,
+      maxNewTokens: 760,
+      temperature: attempt === 0 ? 0.25 : 0.1,
+      seed: 42 + attempt,
+      contextFile,
+      onProgress,
+      shouldCancel: () => cancelled(job.jobId),
+    });
+    jobLog(
+      job.jobId,
+      'info',
+      `LLM local (${String(result.meta['model'] ?? env.LLM_MODEL)}): roteiro com ${String(result.meta['generatedTokens'] ?? '?')} tokens em ${String(result.meta['elapsedSec'] ?? '?')} s${attempt > 0 ? ' (2ª tentativa)' : ''} — contexto em arquivo (${String(result.meta['contextFileEntries'] ?? 0)} entrada(s)).`,
+    );
+    try {
+      const drafts = parseStoryboardDrafts(result.text, project, sceneCount);
+      return buildScenesFromDrafts(project, drafts);
+    } catch (error) {
+      lastError = error;
+      if (!isInvalidLlmOutput(error) || attempt === 1) throw error;
+      jobLog(job.jobId, 'warn', 'Roteiro do LLM local veio inválido — tentando de novo com instrução mais estrita.');
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Falha ao gerar roteiro com o LLM local.');
+}
+
+async function evaluateQaWithLocalLlm(
+  project: ProjectRecord,
+  scene: SceneDoc,
+  minScore: number,
+  job: JobRecord,
+  onProgress: ProgressFn,
+): Promise<SceneDoc['qa']> {
+  // Critérios objetivos (estruturais) + parecer do LLM (coerência/contexto).
+  const objective = mockEvaluateQa(project, scene, minScore);
+  const { system, prompt } = buildQaMessages(project as unknown as Record<string, unknown>, scene, minScore);
+  const contextFile = ensureProjectContextFile(project);
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const result = await runLocalLlm({
+      task: 'qa',
+      system,
+      prompt: attempt === 0 ? prompt : `${prompt}${STRICT_RETRY_SUFFIX}`,
+      maxNewTokens: 260,
+      temperature: attempt === 0 ? 0.1 : 0.05,
+      seed: 42 + attempt,
+      contextFile,
+      onProgress,
+      shouldCancel: () => cancelled(job.jobId),
+    });
+    jobLog(
+      job.jobId,
+      'info',
+      `QA pelo LLM local (${scene.title}): ${String(result.meta['generatedTokens'] ?? '?')} tokens em ${String(result.meta['elapsedSec'] ?? '?')} s${attempt > 0 ? ' (2ª tentativa)' : ''} — contexto em arquivo (${String(result.meta['contextFileEntries'] ?? 0)} entrada(s)).`,
+    );
+    try {
+      return parseQaResult(result.text, minScore, objective);
+    } catch (error) {
+      lastError = error;
+      if (!isInvalidLlmOutput(error) || attempt === 1) throw error;
+      jobLog(job.jobId, 'warn', 'QA do LLM local veio inválido — tentando de novo com instrução mais estrita.');
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Falha ao avaliar QA com o LLM local.');
+}
+
 // ============================================================================
 // Entry point chamado pelo worker para jobs type 'workflow' | 'scene'
 // ============================================================================
@@ -294,7 +385,12 @@ async function runWorkflow(job: JobRecord, project: ProjectRecord): Promise<void
         const hasScenes = project.scenes.length > 0;
         if (!hasScenes || force) {
           const sceneCount = typeof nodeParams['sceneCount'] === 'number' ? nodeParams['sceneCount'] : 0;
-          const scenes = mockStoryboardScenes(project, sceneCount);
+          const scenes =
+            env.LLM_MODE === 'local'
+              ? await generateStoryboardWithLocalLlm(project, sceneCount, job, (update) =>
+                  progress(0.1 + (update.percent / 100) * 0.8, update.message ?? 'Gerando roteiro com o LLM local…'),
+                )
+              : mockStoryboardScenes(project, sceneCount);
           project.scenes = scenes;
           clearProjectFinal(project);
           project.gates.storyboard = { ...idleGate(), status: 'pending' };
@@ -518,10 +614,20 @@ async function runWorkflow(job: JobRecord, project: ProjectRecord): Promise<void
         const minScore = typeof nodeParams['minScore'] === 'number' ? nodeParams['minScore'] : 0.75;
         const scenes = sortedScenes(project.scenes);
         const failed: string[] = [];
-        for (const scene of scenes) {
+        for (let sceneIndex = 0; sceneIndex < scenes.length; sceneIndex += 1) {
+          const scene = scenes[sceneIndex] as SceneDoc;
           if (cancelled(job.jobId)) throw new RunCancelledError();
           if (scene.qa.status === 'passed') continue;
-          scene.qa = mockEvaluateQa(project, scene, minScore);
+          if (env.QA_MODE === 'local') {
+            scene.qa = await evaluateQaWithLocalLlm(project, scene, minScore, job, (update) =>
+              progress(
+                0.05 + ((sceneIndex + update.percent / 100) / Math.max(1, scenes.length)) * 0.9,
+                update.message ?? `Avaliando QA (LLM local): ${scene.title}…`,
+              ),
+            );
+          } else {
+            scene.qa = mockEvaluateQa(project, scene, minScore);
+          }
           scene.status = scene.qa.status === 'passed' ? 'qa_passed' : 'qa_failed';
           if (scene.qa.status === 'failed') failed.push(scene.sceneId);
         }
@@ -812,7 +918,12 @@ async function runSceneRerun(job: JobRecord, project: ProjectRecord): Promise<vo
     persist(project);
 
     step(70, `Avaliando QA: ${scene.title}…`);
-    scene.qa = mockEvaluateQa(project, scene, 0.75);
+    scene.qa =
+      env.QA_MODE === 'local'
+        ? await evaluateQaWithLocalLlm(project, scene, 0.75, job, (update) =>
+            step(70 + (update.percent / 100) * 10, update.message ?? `Avaliando QA (LLM local): ${scene.title}…`),
+          )
+        : mockEvaluateQa(project, scene, 0.75);
     if (scene.qa.status === 'failed') {
       scene.status = 'qa_failed';
       evaluateGates(project);

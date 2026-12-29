@@ -35,6 +35,10 @@ export function runtimeAudioScriptAbsolute(): string {
   return path.resolve(API_ROOT, env.RUNTIME_AUDIO_SCRIPT);
 }
 
+export function runtimeLlmScriptAbsolute(): string {
+  return path.resolve(API_ROOT, env.RUNTIME_LLM_SCRIPT);
+}
+
 export function runtimeLibsAbsolute(): string {
   return path.resolve(API_ROOT, env.RUNTIME_LIBS_DIR);
 }

@@ -75,22 +75,26 @@ export default class RuntimeService {
     if (!model.install || !model.runtime) {
       throw ApiError.badRequest(`O modelo "${model.name}" é simulado e não pode ser carregado no runtime local.`, 'VALIDATION_ERROR');
     }
-    if (model.kind !== 'image') {
+    if (model.kind === 'audio') {
       throw ApiError.badRequest(
-        model.kind === 'audio'
-          ? `"${model.name}" é de áudio: a narração carrega a voz sob demanda a cada take (~1,5 s), sem precisar deixar carregado.`
-          : `"${model.name}" é de vídeo e ainda não pode ser carregado no runtime local.`,
+        `"${model.name}" é de áudio: a narração carrega a voz sob demanda a cada take (~1,5 s), sem precisar deixar carregado.`,
+        'VALIDATION_ERROR',
+      );
+    }
+    if (model.kind === 'text') {
+      throw ApiError.badRequest(
+        `"${model.name}" é um LLM local: roda em CPU sob demanda nos Projetos (roteiro/QA) e não entra no pool de modelos carregados.`,
         'VALIDATION_ERROR',
       );
     }
     if (!model.routes.some((route) => route.provider === 'local')) {
       throw ApiError.badRequest(`O modelo "${model.name}" não tem rota de execução local no catálogo.`, 'VALIDATION_ERROR');
     }
-    if (!isPipelineSupported(model.runtime.pipeline, 'image')) {
+    if (!isPipelineSupported(model.runtime.pipeline, model.kind)) {
       throw new ApiError(
         409,
         'PIPELINE_UNSUPPORTED',
-        `O runtime local ainda não executa o pipeline "${model.runtime.pipeline}" (suportados: ${supportedPipelineLabel()}).`,
+        `O runtime local ainda não executa o pipeline "${model.runtime.pipeline}" para ${model.kind === 'video' ? 'vídeo' : 'imagem'} (suportados: ${supportedPipelineLabel()}).`,
         { modelId: model.id, pipeline: model.runtime.pipeline },
       );
     }

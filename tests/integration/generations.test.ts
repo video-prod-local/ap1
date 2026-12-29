@@ -54,11 +54,16 @@ test('health, catálogo e plan respondem no contrato { success, data }', async (
   );
   assert.equal(models.status, 200);
   const list = models.body.data ?? [];
-  assert.equal(list.length, 1);
+  assert.equal(list.length, 2);
   assert.equal(list[0]?.id, 'mock-video');
   assert.equal(list[0]?.available, true);
   assert.equal(list[0]?.isMock, true);
   assert.equal(list[0]?.etaHint, 6);
+  // Modelo real de vídeo (AnimateDiff) aparece indisponível no modo simulado (sem provider mock).
+  const anim = list.find((model) => model.id === 'animatediff-lightning') as { available: boolean; isMock: boolean } | undefined;
+  assert.ok(anim);
+  assert.equal(anim.available, false);
+  assert.equal(anim.isMock, false);
 
   const imageModels = await api<Array<{ id: string }>>(srv.baseUrl, '/api/v1/catalog/models?kind=image');
   assert.equal(imageModels.body.data?.[0]?.id, 'mock-image');

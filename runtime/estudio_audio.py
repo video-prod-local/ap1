@@ -53,6 +53,15 @@ VOICES = {
     "tugao": "voices/tugao.onnx",
 }
 
+# Vozes pt-BR do Kokoro-82M (ONNX): Dora (feminina), Alex e Santa (masculinas).
+KOKORO_VOICES = {
+    "pf_dora": "voices/pf_dora.bin",
+    "pm_alex": "voices/pm_alex.bin",
+    "pm_santa": "voices/pm_santa.bin",
+}
+KOKORO_LANG = "pt-br"
+KOKORO_STYLE_DIM = 256
+
 # Presets de emoção (valores no pico da intensidade; misturados com o neutro pela intensidade).
 EMOTIONS = {
     "neutro": {"rate": 1.00, "pitch": 0.0, "noise": 0.50, "noise_w": 0.333, "gain_db": 0.0, "pause": 1.00},
@@ -161,6 +170,15 @@ def resample(samples, factor):
 
 
 def synthesize(job):
+    pipeline = str(job.get("pipeline") or "piper").strip().lower()
+    if pipeline == "kokoro":
+        return synthesize_kokoro(job)
+    if pipeline != "piper":
+        raise AudioError("Pipeline de áudio \"%s\" não suportado (piper ou kokoro)." % pipeline, "ENGINE_UNAVAILABLE")
+    return synthesize_piper(job)
+
+
+def synthesize_piper(job):
     import numpy as np
 
     try:
@@ -313,6 +331,210 @@ def synthesize(job):
         "sampleRate": sample_rate,
         "channels": 1,
         "chunks": total,
+        "chars": len(text),
+        "loadSec": round(load_elapsed, 2),
+        "elapsedSec": round(elapsed, 2),
+    }
+    return {
+        "files": [
+            {
+                "path": os.path.abspath(out_path),
+                "mime": "audio/wav",
+                "kind": "audio",
+                "durationSec": duration_sec,
+                "sampleRate": sample_rate,
+            }
+        ],
+        "meta": meta,
+    }
+
+
+def synthesize_kokoro(job):
+    """Narração com Kokoro-82M (ONNX, 24 kHz) — vozes pt-BR pf_dora/pm_alex/pm_santa.
+
+    Cada voz vem como `voices/<voz>.bin` (float32 510×256, formato do export ONNX);
+    o runtime monta um `voices.npz` temporário (formato que o kokoro-onnx espera)
+    com estilo no shape (510, 1, 256). Emoção/velocidade/tom/volume/pausas usam a
+    mesma lógica de prosódia do Piper; o tom é aplicado por reamostragem com
+    compensação de duração (a velocidade do Kokoro é ajustada por `r`).
+    """
+    import numpy as np
+
+    started = time.time()
+    model_dir = job.get("modelDir")
+    output_dir = job.get("outputDir")
+    text = (job.get("text") or job.get("prompt") or "").strip()
+    if not text:
+        raise AudioError("O texto da narração está vazio.", "VALIDATION_ERROR")
+    if not model_dir or not output_dir:
+        raise AudioError("Job de áudio sem modelDir/outputDir.", "VALIDATION_ERROR")
+    os.makedirs(output_dir, exist_ok=True)
+
+    voice_id = str(job.get("voice") or "pf_dora").strip().lower()
+    if voice_id not in KOKORO_VOICES:
+        raise AudioError(
+            "Voz \"%s\" não existe no Kokoro (vozes: %s)." % (voice_id, ", ".join(KOKORO_VOICES.keys())),
+            "VALIDATION_ERROR",
+        )
+    model_path = os.path.join(model_dir, "model.onnx")
+    voice_path = os.path.join(model_dir, *KOKORO_VOICES[voice_id].split("/"))
+    if not os.path.isfile(model_path) or not os.path.isfile(voice_path):
+        raise AudioError(
+            "O modelo/voz do Kokoro não está instalado (model.onnx e %s). Instale o modelo de narração pelo Hub." % KOKORO_VOICES[voice_id],
+            "MODEL_UNAVAILABLE",
+        )
+
+    emotion_id = str(job.get("emotion") or "neutro").strip().lower()
+    if emotion_id not in EMOTIONS:
+        emotion_id = "neutro"
+    intensity = clamp(to_float(job.get("emotionIntensity"), 0.7), 0.0, 1.0)
+    speed = clamp(to_float(job.get("speed"), 1.0), 0.4, 2.5)
+    user_pitch = clamp(to_float(job.get("pitch"), 0.0), -12.0, 12.0)
+    user_volume_db = clamp(to_float(job.get("volume"), 0.0), -24.0, 24.0)
+    sentence_pause_ms = clamp(to_float(job.get("sentencePauseMs"), 300.0), 0.0, 3000.0)
+
+    preset = EMOTIONS[emotion_id]
+    emo_rate = 1.0 + (preset["rate"] - 1.0) * intensity
+    emo_pitch = preset["pitch"] * intensity
+    emo_gain_db = preset["gain_db"] * intensity
+    emo_pause = 1.0 + (preset["pause"] - 1.0) * intensity
+
+    effective_speed = clamp(speed * emo_rate, 0.5, 2.0)
+    pitch_semitones = clamp(user_pitch + emo_pitch, -8.0, 8.0)
+    resample_factor = 2.0 ** (pitch_semitones / 12.0)
+    synth_speed = clamp(effective_speed * resample_factor, 0.5, 2.0)
+
+    pieces = split_text(text)
+    if not pieces:
+        raise AudioError("O texto da narração está vazio.", "VALIDATION_ERROR")
+
+    progress(3, "Carregando a voz Kokoro \"%s\"…" % voice_id)
+    load_started = time.time()
+    try:
+        from kokoro_onnx import Kokoro
+    except Exception as exc:  # noqa: BLE001
+        raise AudioError("Biblioteca kokoro-onnx não disponível no runtime: %s" % str(exc)[:160], "ENGINE_UNAVAILABLE")
+
+    # Monta o npz de vozes disponíveis (arquivos .bin são float32 510×256).
+    voices = {}
+    voices_dir = os.path.join(model_dir, "voices")
+    if os.path.isdir(voices_dir):
+        for name in sorted(os.listdir(voices_dir)):
+            if not name.endswith(".bin"):
+                continue
+            key = name[:-4]
+            arr = np.fromfile(os.path.join(voices_dir, name), dtype=np.float32)
+            if arr.size and arr.size % KOKORO_STYLE_DIM == 0:
+                voices[key] = arr.reshape(-1, 1, KOKORO_STYLE_DIM)
+    if voice_id not in voices:
+        raise AudioError("A voz \"%s\" não está instalada no Kokoro." % voice_id, "MODEL_UNAVAILABLE")
+    voices_path = os.path.join(output_dir, "kokoro_voices.npz")
+    np.savez(voices_path, **voices)
+    kokoro = Kokoro(model_path, voices_path)
+    load_elapsed = time.time() - load_started
+    log(
+        "Kokoro carregado em %.2f s · voz %s · emoção %s (intensidade %.2f) · velocidade %.2f× · tom %+.1f st"
+        % (load_elapsed, voice_id, emotion_id, intensity, effective_speed, pitch_semitones)
+    )
+
+    base_pause = sentence_pause_ms / 1000.0 * emo_pause
+    chunks = []
+    sample_rate = 24000
+    total = len(pieces)
+    done = 0
+    skipped = 0
+    progress(8, "Sintetizando narração Kokoro (0/%d trechos)…" % total)
+    for sentence, is_paragraph_end in pieces:
+        try:
+            audio, sr = kokoro.create(
+                sentence,
+                voice=voice_id,
+                speed=synth_speed,
+                lang=KOKORO_LANG,
+                is_phonemes=False,
+                trim=True,
+                sentence_pause=0.0,
+                clause_pause=0.0,
+            )
+        except TypeError:
+            try:
+                audio, sr = kokoro.create(sentence, voice=voice_id, speed=synth_speed, lang=KOKORO_LANG)
+            except Exception as exc:  # noqa: BLE001
+                skipped += 1
+                log("Trecho ignorado (%s): %s" % (str(exc)[:100], sentence[:60]))
+                done += 1
+                continue
+        except Exception as exc:  # noqa: BLE001
+            skipped += 1
+            log("Trecho ignorado (%s): %s" % (str(exc)[:100], sentence[:60]))
+            done += 1
+            continue
+        sample_rate = int(sr)
+        arr = np.asarray(audio, dtype="float32").reshape(-1)
+        if arr.size:
+            chunks.append(arr)
+            if done < total - 1:
+                pause_s = base_pause * (1.8 if is_paragraph_end else 1.0)
+                if pause_s > 0:
+                    chunks.append(np.zeros(int(round(sample_rate * pause_s)), dtype="float32"))
+                elif is_paragraph_end:
+                    chunks.append(np.zeros(int(round(sample_rate * 0.08)), dtype="float32"))
+        done += 1
+        percent = 8 + int(80 * done / max(1, total))
+        progress(percent, "Sintetizando narração Kokoro (%d/%d trechos)…" % (done, total))
+
+    if not chunks:
+        raise AudioError("A síntese Kokoro não produziu áudio.", "ENGINE_UNAVAILABLE")
+
+    progress(90, "Ajustando tom, volume e pausas finais…")
+    samples = np.concatenate(chunks).astype("float32")
+    samples = resample(samples, resample_factor)
+    gain_db = user_volume_db + emo_gain_db
+    if abs(gain_db) > 0.01:
+        gain = 10.0 ** (gain_db / 20.0)
+        samples = np.tanh(samples * gain / 0.98) * 0.98 if gain > 1.0 else samples * gain
+    peak = float(np.max(np.abs(samples))) if samples.size else 0.0
+    if peak > 0.995:
+        samples = samples * 0.995 / peak
+    fade = min(len(samples) // 4, int(sample_rate * 0.008))
+    if fade > 0:
+        ramp = np.linspace(0.0, 1.0, fade, dtype="float32")
+        samples[:fade] *= ramp
+        samples[-fade:] *= ramp[::-1]
+
+    progress(94, "Salvando o áudio…")
+    out_path = os.path.join(output_dir, "result.wav")
+    pcm16 = (np.clip(samples, -1.0, 1.0) * 32767.0).astype(np.int16)
+    with wave.open(out_path, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(sample_rate)
+        wav.writeframes(pcm16.tobytes())
+    try:
+        os.remove(voices_path)
+    except OSError:
+        pass
+
+    duration_sec = round(len(pcm16) / float(sample_rate), 2)
+    elapsed = time.time() - started
+    log(
+        "Narração Kokoro concluída em %.2f s — %.2f s de áudio (%d trecho(s), voz %s, emoção %s, %.2f×)"
+        % (elapsed, duration_sec, total - skipped, voice_id, emotion_id, effective_speed)
+    )
+    meta = {
+        "engine": "kokoro",
+        "voice": voice_id,
+        "emotion": emotion_id,
+        "emotionIntensity": round(intensity, 2),
+        "speed": round(effective_speed, 2),
+        "pitch": round(pitch_semitones, 2),
+        "volume": round(user_volume_db, 1),
+        "gainDb": round(gain_db, 2),
+        "sentencePauseMs": int(round(sentence_pause_ms)),
+        "durationSec": duration_sec,
+        "sampleRate": sample_rate,
+        "channels": 1,
+        "chunks": total - skipped,
         "chars": len(text),
         "loadSec": round(load_elapsed, 2),
         "elapsedSec": round(elapsed, 2),

@@ -17,24 +17,37 @@ export type UnavailableReason = 'DISABLED' | 'PROVIDER_MISMATCH' | 'VRAM_INSUFFI
 
 /** Pipelines de imagem que o runtime local (Python/diffusers) executa hoje. */
 export const IMAGE_LOCAL_PIPELINES = ['sd15', 'sd15-lcm', 'sd-turbo'] as const;
-/** Pipelines de áudio (narração TTS local com Piper ONNX em CPU). */
-export const AUDIO_LOCAL_PIPELINES = ['piper'] as const;
-/** Todos os pipelines locais habilitados (imagem + áudio). */
-export const SUPPORTED_LOCAL_PIPELINES = [...IMAGE_LOCAL_PIPELINES, ...AUDIO_LOCAL_PIPELINES] as const;
+/** Pipelines de vídeo (AnimateDiff-Lightning sobre SD 1.5 no runtime local). */
+export const VIDEO_LOCAL_PIPELINES = ['animatediff'] as const;
+/** Pipelines de áudio (narração TTS local: Piper e Kokoro ONNX em CPU). */
+export const AUDIO_LOCAL_PIPELINES = ['piper', 'kokoro'] as const;
+/** Pipeline de texto (LLM local para roteiro/QA dos projetos — transformers em CPU). */
+export const TEXT_LOCAL_PIPELINES = ['llm'] as const;
+/** Todos os pipelines locais habilitados (imagem + vídeo + áudio + texto). */
+export const SUPPORTED_LOCAL_PIPELINES = [...IMAGE_LOCAL_PIPELINES, ...VIDEO_LOCAL_PIPELINES, ...AUDIO_LOCAL_PIPELINES, ...TEXT_LOCAL_PIPELINES] as const;
 
 export function isImagePipelineSupported(pipeline: string | null | undefined): boolean {
   return Boolean(pipeline && (IMAGE_LOCAL_PIPELINES as readonly string[]).includes(pipeline));
+}
+
+export function isVideoPipelineSupported(pipeline: string | null | undefined): boolean {
+  return Boolean(pipeline && (VIDEO_LOCAL_PIPELINES as readonly string[]).includes(pipeline));
 }
 
 export function isAudioPipelineSupported(pipeline: string | null | undefined): boolean {
   return Boolean(pipeline && (AUDIO_LOCAL_PIPELINES as readonly string[]).includes(pipeline));
 }
 
-/** Pipeline suportado pelo runtime local para o tipo de modelo (imagem/áudio/vídeo). */
-export function isPipelineSupported(pipeline: string | null | undefined, kind?: 'image' | 'video' | 'audio'): boolean {
+export function isTextPipelineSupported(pipeline: string | null | undefined): boolean {
+  return Boolean(pipeline && (TEXT_LOCAL_PIPELINES as readonly string[]).includes(pipeline));
+}
+
+/** Pipeline suportado pelo runtime local para o tipo de modelo (imagem/vídeo/áudio/texto). */
+export function isPipelineSupported(pipeline: string | null | undefined, kind?: 'image' | 'video' | 'audio' | 'text'): boolean {
   if (kind === 'image') return isImagePipelineSupported(pipeline);
+  if (kind === 'video') return isVideoPipelineSupported(pipeline);
   if (kind === 'audio') return isAudioPipelineSupported(pipeline);
-  if (kind === 'video') return false;
+  if (kind === 'text') return isTextPipelineSupported(pipeline);
   return Boolean(pipeline && (SUPPORTED_LOCAL_PIPELINES as readonly string[]).includes(pipeline));
 }
 
@@ -494,7 +507,14 @@ export function unavailableMessage(model: ModelSpec, reason: UnavailableReason |
       return `O modelo "${model.name}" precisa de ${model.minVramGb} GB de VRAM — sua GPU não tem memória suficiente.`;
     case 'PIPELINE_UNSUPPORTED': {
       const pipeline = model.runtime?.pipeline ?? 'desconhecido';
-      const supported = model.kind === 'audio' ? AUDIO_LOCAL_PIPELINES : model.kind === 'image' ? IMAGE_LOCAL_PIPELINES : [];
+      const supported =
+        model.kind === 'audio'
+          ? AUDIO_LOCAL_PIPELINES
+          : model.kind === 'video'
+            ? VIDEO_LOCAL_PIPELINES
+            : model.kind === 'text'
+              ? TEXT_LOCAL_PIPELINES
+              : IMAGE_LOCAL_PIPELINES;
       return `O runtime local ainda não executa o pipeline "${pipeline}" usado por "${model.name}" (suportados: ${supported.join(', ') || 'nenhum para este tipo'}).`;
     }
     case 'MISSING_WEIGHTS': {

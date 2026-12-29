@@ -7,12 +7,15 @@ import { getModelAvailability, planGeneration, resolveSize } from '../../src/cat
 test('catálogo carrega os modelos mock e os modelos reais compatíveis (imagem SD 1.5/LCM/Turbo)', () => {
   const ids = getModels().map((model) => model.id).sort();
   assert.deepEqual(ids, [
+    'animatediff-lightning',
     'dreamshaper-8',
     'dreamshaper-8-lcm',
+    'kokoro-pt-br',
     'mock-audio',
     'mock-image',
     'mock-video',
     'piper-pt-br',
+    'qwen2.5-0.5b-instruct',
     'realistic-vision-51',
     'sd-turbo',
     'sd15-base',
@@ -78,6 +81,62 @@ test('catálogo carrega os modelos mock e os modelos reais compatíveis (imagem 
   assert.equal(mockAudio.routes[0]?.provider, 'mock');
   assert.equal(getModelAvailability(mockAudio, 'mock').available, true);
   assert.equal(getModelAvailability(mockAudio, 'local').available, true); // fallback "Simulado" no modo local
+
+  // Segunda voz (Kokoro): voz feminina pf_dora + masculinas, 24 kHz, Apache-2.0, pipeline kokoro.
+  const kokoro = getModelById('kokoro-pt-br');
+  assert.ok(kokoro);
+  assert.equal(kokoro.kind, 'audio');
+  assert.equal(kokoro.licenseTier, 'open_permissive');
+  assert.equal(kokoro.runtime?.pipeline, 'kokoro');
+  assert.deepEqual(kokoro.params.find((param) => param.name === 'voice')?.options, ['pf_dora', 'pm_alex', 'pm_santa']);
+  assert.equal(kokoro.install?.files.length, 4);
+  assert.equal(getModelAvailability(kokoro, 'mock').unavailableReason, 'PROVIDER_MISMATCH');
+
+  // Vídeo real (AnimateDiff-Lightning): base DreamShaper 8 + motion adapter de outro repositório.
+  const videoModel = getModelById('animatediff-lightning');
+  assert.ok(videoModel);
+  assert.equal(videoModel.kind, 'video');
+  assert.equal(videoModel.runtime?.pipeline, 'animatediff');
+  assert.equal(videoModel.runtime?.nativeMaxSide, 512);
+  const motionFile = videoModel.install?.files.find((file) => file.dest?.startsWith('motion/'));
+  assert.ok(motionFile);
+  assert.equal(motionFile.repo, 'ByteDance/AnimateDiff-Lightning');
+  assert.equal(videoModel.install?.files.some((file) => file.path === 'unet/diffusion_pytorch_model.fp16.safetensors' && file.repo === undefined), true);
+  assert.equal(videoModel.modes.map((mode) => mode.id).join(','), 't2v');
+  assert.equal(getModelAvailability(videoModel, 'mock').unavailableReason, 'PROVIDER_MISMATCH');
+
+  // LLM local (roteiro/QA dos projetos): kind text, pipeline llm, Apache-2.0, 7 arquivos (~1 GB).
+  const llm = getModelById('qwen2.5-0.5b-instruct');
+  assert.ok(llm);
+  assert.equal(llm.kind, 'text');
+  assert.equal(llm.licenseTier, 'open_permissive');
+  assert.equal(llm.runtime?.pipeline, 'llm');
+  assert.equal(llm.install?.repo, 'Qwen/Qwen2.5-0.5B-Instruct');
+  assert.equal(llm.install?.files.length, 7);
+  assert.equal(getModelAvailability(llm, 'mock').unavailableReason, 'PROVIDER_MISMATCH');
+});
+
+test('hubFileUrl usa o repositório do arquivo quando declarado (motion adapter) e o do modelo nos demais', async () => {
+  const { hubFileUrl } = await import('../../src/modules/hub/installRunner.ts');
+  const model = getModelById('animatediff-lightning');
+  assert.ok(model);
+  const files = model.install?.files ?? [];
+  const baseFile = files.find((file) => file.path === 'unet/config.json');
+  const motionFile = files.find((file) => file.dest?.startsWith('motion/'));
+  assert.ok(baseFile && motionFile);
+  assert.equal(
+    hubFileUrl('https://hub.example/', model, baseFile),
+    'https://hub.example/Lykon/dreamshaper-8/resolve/main/unet/config.json?download=true',
+  );
+  assert.equal(
+    hubFileUrl('https://hub.example', model, motionFile),
+    'https://hub.example/ByteDance/AnimateDiff-Lightning/resolve/main/animatediff_lightning_4step_diffusers.safetensors?download=true',
+  );
+  // Também aceita string (compatibilidade)
+  assert.equal(
+    hubFileUrl('https://hub.example', model, 'model_index.json'),
+    'https://hub.example/Lykon/dreamshaper-8/resolve/main/model_index.json?download=true',
+  );
 });
 
 test('plan mock-image t2i aplica defaults, gera seed e calcula tamanho/ETA', () => {

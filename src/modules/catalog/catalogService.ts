@@ -30,6 +30,7 @@ export interface CatalogPlanPayload {
 }
 
 function etaHintFor(model: ModelSpec): number | null {
+  if (model.kind === 'text') return null; // LLM local é usado nos Projetos, não é um take do Gerador
   try {
     const availability = getModelAvailability(model);
     if (!availability.available) return null;

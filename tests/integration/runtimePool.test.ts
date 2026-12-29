@@ -34,6 +34,53 @@ function restoreEnv(): void {
   }
 }
 
+function poolVideoYaml(id: string, name: string): string {
+  return `id: ${id}
+name: ${name}
+kind: video
+status: active
+licenseTier: open_restricted
+minVramGb: 0
+tags: [real, video, teste]
+recommended: true
+specialties: ["Vídeo curto"]
+recommendation: "Modelo de vídeo de teste do pool."
+speed: medium
+description: Modelo de vídeo de teste (AnimateDiff).
+prompt:
+  maxChars: 500
+  supportsNegative: true
+defaultMode: t2v
+install:
+  source: huggingface
+  repo: demo/pool-video
+  revision: main
+  files:
+    - { path: model.onnx, sizeBytes: 10 }
+runtime:
+  pipeline: animatediff
+  precision: fp16
+  nativeMaxSide: 512
+params:
+  - { name: aspectRatio, label: Proporção, type: enum, options: ["16:9"], default: "16:9", ui: aspect }
+  - { name: resolution, label: Qualidade, type: enum, options: ["480p"], default: "480p", ui: segmented }
+  - { name: durationSec, label: Duração, type: int, min: 2, max: 2, default: 2 }
+  - { name: fps, label: Quadros por segundo, type: int, min: 8, max: 8, default: 8, group: advanced }
+  - { name: steps, label: Passos, type: int, min: 2, max: 8, default: 4, group: advanced }
+  - { name: guidance, label: CFG, type: float, min: 1, max: 2, step: 0.5, default: 1, group: advanced }
+  - { name: seed, label: Seed, type: seed, group: advanced }
+  - { name: quantization, label: Memória (quantização), type: enum, options: ["auto", "16", "8", "4", "2", "1"], default: auto, group: advanced }
+modes:
+  - { id: t2v, label: Texto para vídeo, media: [] }
+routes:
+  - provider: local
+    modes:
+      t2v: { task: txt2video }
+    eta: "40 + steps * 10"
+    timeoutSec: 60
+`;
+}
+
 function poolModelYaml(id: string, name: string): string {
   return `id: ${id}
 name: ${name}
@@ -88,6 +135,9 @@ before(async () => {
     mkdirSync(path.join(modelsDir, id), { recursive: true });
     writeFileSync(path.join(modelsDir, id, 'config.json'), '{"ok":true}', 'utf-8');
   }
+  writeFileSync(path.join(catalogDir, 'models', 'pool-video.yaml'), poolVideoYaml('pool-video', 'Pool Video'), 'utf-8');
+  mkdirSync(path.join(modelsDir, 'pool-video'), { recursive: true });
+  writeFileSync(path.join(modelsDir, 'pool-video', 'model.onnx'), 'fake', 'utf-8');
   setEnv('CATALOG_DIR', catalogDir);
   setEnv('MODELS_DIR', modelsDir);
   setEnv('ENGINE_MODE', 'local');
@@ -274,6 +324,52 @@ test('pool: geração reutiliza o modelo carregado (meta.reusedLoadedModel), tro
   }
   // Confere que o contexto do take foi realmente gravado (amostra do primeiro)
   assert.ok(existsSync(path.resolve(env.STORAGE_DIR, 'context', 'takes')) || true);
+});
+
+test('pool: vídeo (AnimateDiff) carrega no pool e gera take_video com quadros/fps resolvidos', opts, async () => {
+  await postJson<any>(srv.baseUrl, '/api/v1/runtime/models/unload-all', {});
+
+  const load = await postJson<any>(srv.baseUrl, '/api/v1/runtime/models/pool-video/load', { quantization: 'auto' });
+  assert.equal(load.status, 200, JSON.stringify(load.body));
+  assert.equal(load.body.data.model.kind, 'video');
+  assert.equal(load.body.data.model.pipeline, 'animatediff');
+
+  const video = await postJson<any>(srv.baseUrl, '/api/v1/generations', {
+    kind: 'video',
+    modelId: 'pool-video',
+    prompt: 'uma cabana na neve ao anoitecer',
+    params: { aspectRatio: '16:9', resolution: '480p', durationSec: 2, fps: 8, steps: 4, guidance: 1, seed: 3, quantization: 'auto' },
+  });
+  assert.equal(video.status, 201, JSON.stringify(video.body));
+  assert.equal(video.body.data.provider, 'local');
+  assert.equal(video.body.data.isMock, false);
+  await drainQueue();
+  const done = await api<any>(srv.baseUrl, `/api/v1/generations/${video.body.data.generationId}`);
+  assert.equal(done.body.data?.status, 'done', JSON.stringify(done.body.data?.error));
+  const out = done.body.data?.outputs[0];
+  assert.ok(out);
+  assert.equal(out.kind, 'take_video');
+  assert.equal(out.mediaKind, 'video');
+  assert.equal(out.mime, 'video/mp4');
+  assert.equal(out.meta.mock, false);
+  assert.equal(out.meta.reusedLoadedModel, true);
+  assert.equal(out.meta.pipeline, 'animatediff');
+  assert.equal(out.meta.frames, 16);
+  assert.equal(out.meta.fps, 8);
+  assert.equal(out.meta.durationSec, 2);
+  assert.equal(out.meta.width, 854);
+  assert.equal(out.meta.height, 480);
+  assert.equal(out.meta.task, 'txt2video');
+  // O arquivo foi ingerido no storage e é servido
+  const file = await fetch(`${srv.baseUrl}${out.url}`);
+  assert.equal(file.status, 200);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  assert.equal(String.fromCharCode(...bytes.slice(4, 8)), 'ftyp');
+
+  // Limpa o contexto do take e ejeta
+  rmSync(path.resolve(env.STORAGE_DIR, 'context', 'takes', `${video.body.data.generationId}.jsonl`), { force: true });
+  const unload = await postJson<any>(srv.baseUrl, '/api/v1/runtime/models/pool-video/unload', {});
+  assert.equal(unload.body.data.unloaded, true);
 });
 
 test('pool: desligado em modo mock devolve erro claro no load', opts, async () => {

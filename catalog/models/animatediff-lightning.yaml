@@ -1,0 +1,144 @@
+# AnimateDiff-Lightning — primeiro modelo de VÍDEO real do catálogo: SD 1.5
+# (DreamShaper 8) + motion adapter Lightning (ByteDance/AnimateDiff-Lightning,
+# 4 passos, sem CFG). Gera 16 quadros a 8 fps (2 s) nativamente em até 512 px
+# e o runtime amplia via ffmpeg para 480p. Validado na RX 580 8 GB (DirectML):
+# ~45 s de geração + ~35 s de carga (1º take) — com o modelo carregado no pool,
+# os próximos takes ficam em ~47 s.
+id: animatediff-lightning
+name: AnimateDiff Lightning (vídeo curto)
+kind: video
+status: preview
+licenseTier: open_restricted      # AnimateDiff-Lightning e DreamShaper 8: CreativeML OpenRAIL-M
+minVramGb: 6
+tags: [real, video, animatediff, sd15, lightning, rapido, experimental]
+recommended: false
+specialties: ["Vídeo curto", "Movimento suave", "Experimental"]
+recommendation: >
+  Primeiro modelo de vídeo real: clipes de 2 s (16 quadros a 8 fps) a partir de
+  texto, ~45 s de geração na RX 580 com o modelo carregado. O movimento é
+  sutil (avaliação visual 3/5: cena coerente, leve deslocamento de câmera) —
+  prefira paisagens e cenas simples; para animação de personagens o resultado
+  ainda é limitado. Exige GPU (não roda em CPU).
+speed: medium
+description: >
+  AnimateDiff-Lightning sobre DreamShaper 8 (SD 1.5): gera um clipe curto
+  (16 quadros, 8 fps, 2 s) nativamente em até 512 px (ex.: 512×288 em 16:9) e
+  o runtime amplia para 480p (ex.: 854×480) e codifica em MP4 H.264. Usa 4
+  passos e CFG 1.0 (sem classifier-free guidance); baixa ~3,0 GB pelo Hub
+  (base DreamShaper 8 + motion adapter do repositório ByteDance/AnimateDiff-Lightning).
+  Experimental: bom para paisagens/cenas com movimento leve; movimento de
+  personagens e detalhes finos ainda ficam limitados.
+prompt:
+  maxChars: 2000
+  supportsNegative: true
+defaultMode: t2v
+
+install:
+  source: huggingface
+  repo: Lykon/dreamshaper-8
+  revision: main
+  files:
+    - { path: model_index.json, sizeBytes: 642 }
+    - { path: feature_extractor/preprocessor_config.json, sizeBytes: 520 }
+    - { path: scheduler/scheduler_config.json, sizeBytes: 614 }
+    - { path: text_encoder/config.json, sizeBytes: 724 }
+    - { path: text_encoder/model.fp16.safetensors, sizeBytes: 246144152 }
+    - { path: tokenizer/merges.txt, sizeBytes: 524619 }
+    - { path: tokenizer/special_tokens_map.json, sizeBytes: 472 }
+    - { path: tokenizer/tokenizer_config.json, sizeBytes: 737 }
+    - { path: tokenizer/vocab.json, sizeBytes: 1059962 }
+    - { path: unet/config.json, sizeBytes: 1868 }
+    - { path: unet/diffusion_pytorch_model.fp16.safetensors, sizeBytes: 1719125304 }
+    - { path: vae/config.json, sizeBytes: 756 }
+    - { path: vae/diffusion_pytorch_model.fp16.safetensors, sizeBytes: 167335342 }
+    - { path: animatediff_lightning_4step_diffusers.safetensors, dest: motion/animatediff_lightning_4step_diffusers.safetensors, sizeBytes: 907702248, repo: ByteDance/AnimateDiff-Lightning }
+  notes: Base DreamShaper 8 (fp16) + motion adapter Lightning 4 passos (formato MotionAdapter/diffusers) de outro repositório público.
+
+runtime:
+  pipeline: animatediff
+  precision: fp16
+  nativeMaxSide: 512
+
+params:
+  - name: aspectRatio
+    label: Proporção
+    type: enum
+    options: ["16:9", "9:16", "1:1", "4:3", "3:4"]
+    default: "16:9"
+    ui: aspect
+  - name: resolution
+    label: Qualidade
+    type: enum
+    options: ["480p"]
+    labels:
+      "480p": 480p (gerado em 512 px e ampliado)
+    default: "480p"
+    ui: segmented
+  - name: durationSec
+    label: Duração
+    type: int
+    min: 2
+    max: 2
+    default: 2
+    description: 2 s (16 quadros a 8 fps) — o tamanho suportado pelo AnimateDiff-Lightning.
+  - name: fps
+    label: Quadros por segundo
+    type: int
+    min: 8
+    max: 8
+    default: 8
+    group: advanced
+    description: 8 fps (16 quadros = 2 s).
+  - name: steps
+    label: Passos
+    type: int
+    min: 2
+    max: 8
+    default: 4
+    ui: slider
+    group: advanced
+    description: Lightning 4 passos é o ajuste recomendado (2–8; mais passos = mais lento).
+  - name: guidance
+    label: Aderência ao prompt (CFG)
+    type: float
+    min: 1
+    max: 2
+    step: 0.5
+    default: 1
+    ui: slider
+    group: advanced
+    description: CFG 1.0 = sem classifier-free guidance (recomendado no Lightning; 2.0 dobra o tempo).
+  - name: seed
+    label: Seed
+    type: seed
+    group: advanced
+    description: Vazio = aleatória
+  - name: quantization
+    label: Memória (quantização)
+    type: enum
+    options: ["auto", "16", "8", "4", "2", "1"]
+    labels:
+      auto: Automático (melhor que couber)
+      "16": "16 bits (fp16)"
+      "8": "8 bits (recomendado p/ economizar VRAM)"
+      "4": "4 bits (experimental — qualidade menor)"
+      "2": "2 bits (experimental — ruído)"
+      "1": "1 bit (experimental — ruído)"
+    default: auto
+    group: advanced
+    description: >
+      Vídeo roda com o pipeline inteiro na GPU (gpu_full). Em Automático tenta
+      16 e 8 bits e depois 4/2/1 bits para caber na VRAM.
+
+modes:
+  - id: t2v
+    label: Texto para vídeo
+    media: []
+
+routes:
+  - provider: local
+    modes:
+      t2v: { task: txt2video }
+    # RX 580: carga ~35 s; ~7,6 s/passo (16 quadros 512×288) + decode ~13 s + encode ~2 s
+    eta: "38 + steps * 12 * (frames / 16) * (width * height) / 409600 + frames * 0.9"
+    timeoutSec: 1200

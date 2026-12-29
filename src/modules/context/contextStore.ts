@@ -196,3 +196,18 @@ export function prepareTakeContext(generation: GenerationRecord, project: Projec
     chars,
   };
 }
+
+/**
+ * Garante que o arquivo de contexto do projeto (`storage/context/projects/<id>.jsonl`)
+ * existe com o snapshot atual do Cofre de Contexto (anexa só quando mudou) e devolve
+ * o caminho — usado pelo LLM/QA locais, que leem o contexto do arquivo, não da RAM.
+ */
+export function ensureProjectContextFile(project: ProjectRecord): string {
+  const at = new Date().toISOString();
+  const snapshot = projectSnapshot(project, at);
+  const lastSnapshot = ContextStore.lastOfKind('projects', project.projectId, 'project_context');
+  if (!sameSnapshot(lastSnapshot, snapshot)) {
+    ContextStore.append('projects', project.projectId, snapshot);
+  }
+  return ContextStore.filePath('projects', project.projectId);
+}

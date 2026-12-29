@@ -70,13 +70,6 @@ export class LocalProvider implements EngineProvider {
     if (input.kind === 'audio') {
       return this.runAudio(input, ctx);
     }
-    if (input.kind !== 'image') {
-      throw new ApiError(
-        503,
-        'ENGINE_UNAVAILABLE',
-        'O runtime local de vídeo ainda não está habilitado nesta versão. Use o modo simulado para vídeo ou aguarde o pipeline de vídeo do runtime.',
-      );
-    }
     const runtime = input.model.runtime;
     if (!runtime) {
       throw new ApiError(503, 'ENGINE_UNAVAILABLE', `O modelo "${input.model.name}" não declara o pipeline de runtime no catálogo.`);
@@ -93,7 +86,7 @@ export class LocalProvider implements EngineProvider {
     }
 
     // Caminho legado (job único por take) — usado em testes e como fallback.
-    const task = input.mode === 'i2i' ? 'img2img' : 'txt2img';
+    const task = input.mode === 'i2i' ? 'img2img' : input.kind === 'video' ? 'txt2video' : 'txt2img';
     const startMedia = input.media.find((item) => item.role === 'start_image');
     const params = input.params;
     const quantizationRaw = typeof params['quantization'] === 'string' ? params['quantization'] : 'auto';
@@ -118,6 +111,10 @@ export class LocalProvider implements EngineProvider {
       // Contexto em arquivo (JSONL) + orçamento de tokens para o plano de memória.
       contextFile: input.contextFile ?? null,
       contextTokens: typeof contextTokensRaw === 'number' && Number.isFinite(contextTokensRaw) ? contextTokensRaw : env.RUNTIME_CONTEXT_TOKENS,
+      // Vídeo (AnimateDiff): quadros/fps resolvidos e lado maior nativo (ampliado no ffmpeg).
+      frames: input.resolved.frames ?? null,
+      fps: input.resolved.fps ?? null,
+      nativeMaxSide: runtime.nativeMaxSide ?? null,
     };
     return this.runPythonJob({
       scriptPath: runtimeScriptAbsolute(),
@@ -132,8 +129,8 @@ export class LocalProvider implements EngineProvider {
 
   private async runAudio(input: EngineRunInput, ctx: ProviderCtx): Promise<EngineOutput> {
     const runtime = input.model.runtime;
-    if (!runtime || runtime.pipeline !== 'piper') {
-      throw new ApiError(503, 'ENGINE_UNAVAILABLE', `O modelo de áudio "${input.model.name}" não declara o pipeline "piper" no catálogo.`);
+    if (!runtime || (runtime.pipeline !== 'piper' && runtime.pipeline !== 'kokoro')) {
+      throw new ApiError(503, 'ENGINE_UNAVAILABLE', `O modelo de áudio "${input.model.name}" não declara um pipeline de áudio suportado (piper/kokoro) no catálogo.`);
     }
     const modelDir = path.join(modelsRoot(), input.model.id);
     if (!existsSync(modelDir)) {
@@ -141,10 +138,11 @@ export class LocalProvider implements EngineProvider {
     }
     const params = input.params;
     const jobPayload = {
+      pipeline: runtime.pipeline,
       modelDir,
       outputDir: input.workDir,
       text: input.prompt,
-      voice: typeof params['voice'] === 'string' ? params['voice'] : 'faber',
+      voice: typeof params['voice'] === 'string' ? params['voice'] : runtime.pipeline === 'kokoro' ? 'pf_dora' : 'faber',
       emotion: typeof params['emotion'] === 'string' ? params['emotion'] : 'neutro',
       emotionIntensity: typeof params['emotionIntensity'] === 'number' ? params['emotionIntensity'] : 0.7,
       speed: typeof params['speed'] === 'number' ? params['speed'] : 1.0,
@@ -159,7 +157,7 @@ export class LocalProvider implements EngineProvider {
       jobPayload,
       input,
       ctx,
-      metaBase: { runtime: 'piper', precision: 'fp16' },
+      metaBase: { runtime: runtime.pipeline, precision: 'fp16' },
     });
   }
 
@@ -200,6 +198,7 @@ export class LocalProvider implements EngineProvider {
           ESTUDIO_RUNTIME_LIBS: libsDir,
           ESTUDIO_GPU_VRAM_GB: String(env.RUNTIME_GPU_VRAM_GB),
           ESTUDIO_RUNTIME_FORCE_TIER: env.RUNTIME_FORCE_TIER,
+          ESTUDIO_FFMPEG: env.FFMPEG_PATH,
         },
         stdio: ['ignore', 'pipe', 'pipe'],
       });

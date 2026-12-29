@@ -22,7 +22,7 @@ import { removeModelFiles } from './installRunner.ts';
 export interface HubModelView {
   modelId: string;
   name: string;
-  kind: 'video' | 'image' | 'audio';
+  kind: 'video' | 'image' | 'audio' | 'text';
   description: string;
   licenseTier: ModelSpec['licenseTier'];
   minVramGb: number;

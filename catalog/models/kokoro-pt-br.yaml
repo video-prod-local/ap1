@@ -1,0 +1,132 @@
+# Narradora Kokoro (Kokoro-82M ONNX) — segunda opção de narração TTS local em CPU.
+# Inclui a voz FEMININA Dora (pf_dora) e as masculinas Alex (pm_alex) e Santa (pm_santa),
+# em pt-BR, a 24 kHz. Pesos do repositório público onnx-community/Kokoro-82M-v1.0-ONNX
+# (Apache-2.0), baixados pelo NOSSO Hub e executados pelo runtime de áudio próprio.
+id: kokoro-pt-br
+name: Narradora Kokoro (voz feminina e masculinas)
+kind: audio
+status: active
+licenseTier: open_permissive      # Apache-2.0 (Kokoro-82M / export ONNX)
+minVramGb: 0
+tags: [real, tts, audio, narracao, locucao, portugues, vozes, feminina, offline, cpu]
+recommended: true
+specialties: ["Narração", "Voz feminina", "Locução suave", "Audiolivros"]
+recommendation: >
+  Vozes mais naturais (Kokoro-82M, Apache-2.0), com a voz feminina Dora e as
+  masculinas Alex e Santa em pt-BR (24 kHz). Um pouco mais lenta que o Piper
+  (~2–3× o tempo real) e ~313 MB. Use para narrações e locuções com voz
+  feminina; o Piper continua mais rápido para textos longos.
+speed: medium
+description: >
+  Modelo de narração Kokoro-82M (82 milhões de parâmetros) exportado em ONNX:
+  três vozes em português do Brasil — Dora (feminina), Alex e Santa
+  (masculinas) — com saída em 24 kHz. Personalize voz, emoção (por prosódia),
+  intensidade, velocidade, tom, volume e pausas. Roda em CPU, sem VRAM, 100%
+  local depois de instalado. Sem clonagem de voz.
+prompt:
+  maxChars: 5000
+  supportsNegative: false
+defaultMode: t2a
+
+install:
+  source: huggingface
+  repo: onnx-community/Kokoro-82M-v1.0-ONNX
+  revision: main
+  files:
+    - { path: onnx/model.onnx, dest: model.onnx, sizeBytes: 325532232 }
+    - { path: voices/pf_dora.bin, dest: voices/pf_dora.bin, sizeBytes: 522240 }
+    - { path: voices/pm_alex.bin, dest: voices/pm_alex.bin, sizeBytes: 522240 }
+    - { path: voices/pm_santa.bin, dest: voices/pm_santa.bin, sizeBytes: 522240 }
+  notes: model.onnx (fp32) + 3 estilos de voz pt-BR (float32 510×256); o runtime monta o npz de vozes ao carregar.
+
+runtime:
+  pipeline: kokoro
+  precision: fp16
+
+params:
+  - name: voice
+    label: Voz
+    type: enum
+    options: ["pf_dora", "pm_alex", "pm_santa"]
+    labels:
+      pf_dora: "Dora — feminina (pt-BR)"
+      pm_alex: "Alex — masculina (pt-BR)"
+      pm_santa: "Santa — masculina (pt-BR)"
+    default: pf_dora
+    description: Vozes pt-BR do Kokoro-82M (24 kHz).
+  - name: emotion
+    label: Emoção
+    type: enum
+    options: ["neutro", "alegre", "empolgado", "serio", "triste", "calmo", "suspense", "sussurro"]
+    labels:
+      neutro: "Neutro"
+      alegre: "Alegre"
+      empolgado: "Empolgado"
+      serio: "Sério"
+      triste: "Triste"
+      calmo: "Calmo"
+      suspense: "Suspense"
+      sussurro: "Sussurro"
+    default: neutro
+    description: Emoção aplicada por ritmo, tom, dinâmica e pausas (aproximação de locução).
+  - name: emotionIntensity
+    label: Intensidade da emoção
+    type: float
+    min: 0.3
+    max: 1
+    step: 0.1
+    default: 0.7
+    ui: slider
+  - name: speed
+    label: Velocidade
+    type: float
+    min: 0.6
+    max: 1.6
+    step: 0.05
+    default: 1.0
+    unit: "×"
+    ui: slider
+  - name: pitch
+    label: Tom
+    type: float
+    min: -6
+    max: 6
+    step: 0.5
+    default: 0
+    unit: semitons
+    ui: slider
+    group: advanced
+  - name: volume
+    label: Volume
+    type: float
+    min: -12
+    max: 12
+    step: 1
+    default: 0
+    unit: dB
+    ui: slider
+    group: advanced
+  - name: sentencePauseMs
+    label: Pausa entre frases
+    type: int
+    min: 0
+    max: 1500
+    step: 50
+    default: 300
+    unit: ms
+    ui: slider
+    group: advanced
+    description: Silêncio entre frases (parágrafos respiram ~1,8× mais).
+
+modes:
+  - id: t2a
+    label: Texto para narração
+    media: []
+
+routes:
+  - provider: local
+    modes:
+      t2a: { task: tts }
+    # Kokoro ONNX na CPU: 100 caracteres ≈ 4–5 s de síntese + ~1,7 s de carga
+    eta: "5 + 0.035 * textChars"
+    timeoutSec: 600

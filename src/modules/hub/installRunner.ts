@@ -36,12 +36,23 @@ function encodePathSegments(filePath: string): string {
     .join('/');
 }
 
-export function hubFileUrl(baseUrl: string, model: ModelSpec, filePath: string): string {
+export function hubFileUrl(baseUrl: string, model: ModelSpec, fileOrPath: InstallFileSpec | string): string {
   const install = model.install;
   if (!install) throw new Error('Modelo sem install spec');
   const base = baseUrl.replace(/\/+$/, '');
-  const revision = encodeURIComponent(install.revision || 'main');
-  return `${base}/${install.repo}/resolve/${revision}/${encodePathSegments(filePath)}?download=true`;
+  let filePath: string;
+  let repo = install.repo;
+  let revisionRaw = install.revision || 'main';
+  if (typeof fileOrPath === 'string') {
+    filePath = fileOrPath;
+  } else {
+    // Arquivo pode vir de outro repositório público (ex.: motion adapter do AnimateDiff).
+    filePath = fileOrPath.path;
+    repo = fileOrPath.repo ?? repo;
+    revisionRaw = fileOrPath.revision ?? revisionRaw;
+  }
+  const revision = encodeURIComponent(revisionRaw);
+  return `${base}/${repo}/resolve/${revision}/${encodePathSegments(filePath)}?download=true`;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -136,7 +147,7 @@ export async function runModelInstallJob(job: JobRecord): Promise<void> {
       lastSizeMs = Date.now();
       let size: number | null = null;
       for (const base of baseUrls) {
-        size = await headSize(hubFileUrl(base, model, file.urlPath), env.MODEL_HUB_CONNECT_TIMEOUT_MS);
+        size = await headSize(hubFileUrl(base, model, file), env.MODEL_HUB_CONNECT_TIMEOUT_MS);
         if (size !== null) break;
       }
       sizes.push(size);
@@ -205,7 +216,7 @@ export async function runModelInstallJob(job: JobRecord): Promise<void> {
       let response: Response | null = null;
       const failures: string[] = [];
       for (const base of baseUrls) {
-        const url = hubFileUrl(base, model, file.urlPath);
+        const url = hubFileUrl(base, model, file);
         try {
           response = await fetchWithIdleTimeout(url, existing, env.MODEL_HUB_CONNECT_TIMEOUT_MS, job.jobId);
           if (!response) throw new Error('cancelado');

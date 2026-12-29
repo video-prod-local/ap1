@@ -1,0 +1,62 @@
+# Qwen2.5 0.5B Instruct — LLM local pequeno (~1 GB) para roteiro e QA dos PROJETOS.
+# Roda em CPU pelo runtime próprio (transformers/torch, runtime/estudio_llm.py),
+# com pesos baixados pelo Hub direto do repositório público (Apache-2.0).
+# Não aparece no Gerador Guiado (não é um tipo de take): é usado com
+# LLM_MODE=local / QA_MODE=local no fluxo de Projetos.
+id: qwen2.5-0.5b-instruct
+name: Qwen2.5 0.5B Instruct (LLM local)
+kind: text
+status: active
+licenseTier: open_permissive      # Apache-2.0
+minVramGb: 0
+tags: [real, llm, texto, roteiro, qa, projetos, cpu, offline]
+recommended: true
+specialties: ["Roteiro de projetos", "QA de cenas", "Texto"]
+recommendation: >
+  LLM pequeno (~1 GB, Apache-2.0) que roda em CPU para gerar o roteiro do
+  projeto e avaliar o QA das cenas 100% local (sem nuvem), lendo o contexto do
+  projeto em arquivo. Use com LLM_MODE=local e QA_MODE=local no API/.env.
+  Não aparece no Gerador — é usado nos Projetos.
+speed: medium
+description: >
+  Modelo de linguagem Qwen2.5 0.5B Instruct (formato transformers) executado em
+  CPU pelo runtime de LLM próprio: gera as cenas do roteiro (título, ação,
+  duração, câmera, texto na tela, narração, prompt em inglês) e avalia o QA de
+  cada cena (score 0–1 + checklist + notas). ~6 tokens/s nesta máquina:
+  roteiro de 2 cenas em ~45–55 s; QA por cena em ~15–25 s.
+prompt:
+  maxChars: 4000
+  supportsNegative: false
+defaultMode: chat
+
+install:
+  source: huggingface
+  repo: Qwen/Qwen2.5-0.5B-Instruct
+  revision: main
+  files:
+    - { path: config.json, sizeBytes: 659 }
+    - { path: generation_config.json, sizeBytes: 242 }
+    - { path: merges.txt, sizeBytes: 1671839 }
+    - { path: model.safetensors, sizeBytes: 988097824 }
+    - { path: tokenizer.json, sizeBytes: 7031645 }
+    - { path: tokenizer_config.json, sizeBytes: 7305 }
+    - { path: vocab.json, sizeBytes: 2776833 }
+  notes: Pesos safetensors (~988 MB) + tokenizer; carregado em fp32 na CPU (~2 GB de RAM).
+
+runtime:
+  pipeline: llm
+  precision: fp16
+
+params: []
+
+modes:
+  - id: chat
+    label: Roteiro e QA (projetos)
+    media: []
+
+routes:
+  - provider: local
+    modes:
+      chat: { task: llm }
+    eta: "10 + 0.08 * textChars"
+    timeoutSec: 600
