@@ -93,6 +93,12 @@ export default class RuntimeService {
         'VALIDATION_ERROR',
       );
     }
+    if (model.kind === 'speech') {
+      throw ApiError.badRequest(
+        `"${model.name}" é um modelo de transcrição (fala → texto): é carregado em CPU sob demanda ao gerar legendas no Editor e descarregado em seguida — não entra no pool de modelos carregados.`,
+        'VALIDATION_ERROR',
+      );
+    }
     if (!model.routes.some((route) => route.provider === 'local')) {
       throw ApiError.badRequest(`O modelo "${model.name}" não tem rota de execução local no catálogo.`, 'VALIDATION_ERROR');
     }

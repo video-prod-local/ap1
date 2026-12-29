@@ -53,6 +53,10 @@ const envSchema = z.object({
   RUNTIME_VLM_TIMEOUT_MS: z.coerce.number().int().positive().default(180000),
   VLM_MODEL: z.string().default('smolvlm-256m-instruct'),
   REFERENCE_MAX_FRAMES: z.coerce.number().int().min(1).max(8).default(3),
+  // Runtime de fala (STT — Whisper local para transcrever áudio e gerar legendas SRT no Editor).
+  RUNTIME_STT_SCRIPT: z.string().default('runtime/estudio_stt.py'),
+  RUNTIME_STT_TIMEOUT_MS: z.coerce.number().int().positive().default(600000),
+  STT_MODEL: z.string().default('whisper-base'),
   RUNTIME_LIBS_DIR: z.string().default('runtime/pylibs'),
   RUNTIME_DEVICE: z.enum(['auto', 'dml', 'cpu']).default('auto'),
   RUNTIME_TIMEOUT_MS: z.coerce.number().int().positive().default(1800000),

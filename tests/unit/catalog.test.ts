@@ -20,11 +20,16 @@ test('catálogo carrega os modelos mock e os modelos reais compatíveis (imagem 
     'sd-turbo',
     'sd15-base',
     'smolvlm-256m-instruct',
+    'whisper-base',
   ]);
   const vision = getModelById('smolvlm-256m-instruct');
   assert.ok(vision);
   assert.equal(vision.kind, 'vision');
   assert.equal(vision.runtime?.pipeline, 'vlm');
+  const speech = getModelById('whisper-base');
+  assert.ok(speech);
+  assert.equal(speech.kind, 'speech');
+  assert.equal(speech.runtime?.pipeline, 'stt');
   const video = getModelById('mock-video');
   assert.ok(video);
   assert.equal(video.kind, 'video');

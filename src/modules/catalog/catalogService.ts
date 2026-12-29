@@ -30,7 +30,7 @@ export interface CatalogPlanPayload {
 }
 
 function etaHintFor(model: ModelSpec): number | null {
-  if (model.kind === 'text' || model.kind === 'vision') return null; // LLM/visão não são takes do Gerador
+  if (model.kind === 'text' || model.kind === 'vision' || model.kind === 'speech') return null; // LLM/visão/fala não são takes do Gerador
   try {
     const availability = getModelAvailability(model);
     if (!availability.available) return null;

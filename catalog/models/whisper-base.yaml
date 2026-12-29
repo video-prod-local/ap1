@@ -1,0 +1,69 @@
+# Whisper Base — STT local (fala → texto) para gerar LEGENDAS SRT no Editor.
+# Roda em CPU pelo runtime próprio (transformers/torch, runtime/estudio_stt.py):
+# a API abre UM processo por transcrição, o modelo é carregado só para
+# transcrever e o processo termina em seguida (memória liberada — não entra no
+# pool de modelos carregados).
+id: whisper-base
+name: Whisper Base (transcrição — legendas SRT)
+kind: speech
+status: active
+licenseTier: open_permissive      # Apache-2.0
+minVramGb: 0
+tags: [real, stt, fala, transcricao, legendas, srt, whisper, cpu, offline]
+recommended: true
+specialties: ["Transcrição de áudio", "Legendas SRT", "Português"]
+recommendation: >
+  Whisper Base (~290 MB, Apache-2.0) que transcreve narrações/áudios em
+  português e gera legendas SRT com marcações de tempo no Editor. Roda em CPU
+  só durante cada transcrição (≈ 1 s de carga + ≈ 1–2 s por trecho de 6 s) e é
+  descarregado ao final — não ocupa VRAM nem fica residente no Motor. Use o
+  botão “Gerar do áudio (Whisper)” no card Legendas do Editor.
+speed: fast
+description: >
+  Modelo de reconhecimento de fala Whisper Base (openai/whisper-base, formato
+  transformers) executado em CPU pelo runtime de STT próprio: recebe um áudio
+  da timeline (WAV/MP3/OGG/FLAC/M4A — WAV é lido direto; os demais são
+  decodificados pelo ffmpeg para 16 kHz mono), transcreve em português e
+  devolve texto + chunks com timestamps convertidos em SRT. Sem clonagem nem
+  identificação de locutor. Carregado sob demanda em CPU e descarregado logo
+  após cada transcrição.
+prompt:
+  maxChars: 1000
+  supportsNegative: false
+defaultMode: transcribe
+
+install:
+  source: huggingface
+  repo: openai/whisper-base
+  revision: main
+  files:
+    - { path: added_tokens.json, sizeBytes: 34604 }
+    - { path: config.json, sizeBytes: 1983 }
+    - { path: generation_config.json, sizeBytes: 3807 }
+    - { path: merges.txt, sizeBytes: 493869 }
+    - { path: model.safetensors, sizeBytes: 290403936 }
+    - { path: normalizer.json, sizeBytes: 52666 }
+    - { path: preprocessor_config.json, sizeBytes: 184990 }
+    - { path: special_tokens_map.json, sizeBytes: 2194 }
+    - { path: tokenizer.json, sizeBytes: 2480466 }
+    - { path: tokenizer_config.json, sizeBytes: 282683 }
+    - { path: vocab.json, sizeBytes: 835550 }
+  notes: Pesos safetensors (~290 MB) + tokenizer/preprocessor; carregado em fp32 na CPU durante a transcrição e descarregado em seguida (~1 GB de RAM no pico).
+
+runtime:
+  pipeline: stt
+  precision: fp32
+
+params: []
+
+modes:
+  - id: transcribe
+    label: Transcrição (legendas SRT)
+    media: []
+
+routes:
+  - provider: local
+    modes:
+      transcribe: { task: stt }
+    eta: "8"
+    timeoutSec: 600

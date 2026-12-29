@@ -25,13 +25,16 @@ export const AUDIO_LOCAL_PIPELINES = ['piper', 'kokoro'] as const;
 export const TEXT_LOCAL_PIPELINES = ['llm'] as const;
 /** Pipeline de visão (VLM pequeno para analisar referências — carregado só na análise e descarregado). */
 export const VISION_LOCAL_PIPELINES = ['vlm'] as const;
-/** Todos os pipelines locais habilitados (imagem + vídeo + áudio + texto + visão). */
+/** Pipeline de fala (STT — Whisper local para transcrever áudio e gerar legendas SRT no Editor). */
+export const SPEECH_LOCAL_PIPELINES = ['stt'] as const;
+/** Todos os pipelines locais habilitados (imagem + vídeo + áudio + texto + visão + fala). */
 export const SUPPORTED_LOCAL_PIPELINES = [
   ...IMAGE_LOCAL_PIPELINES,
   ...VIDEO_LOCAL_PIPELINES,
   ...AUDIO_LOCAL_PIPELINES,
   ...TEXT_LOCAL_PIPELINES,
   ...VISION_LOCAL_PIPELINES,
+  ...SPEECH_LOCAL_PIPELINES,
 ] as const;
 
 export function isImagePipelineSupported(pipeline: string | null | undefined): boolean {
@@ -54,13 +57,21 @@ export function isVisionPipelineSupported(pipeline: string | null | undefined): 
   return Boolean(pipeline && (VISION_LOCAL_PIPELINES as readonly string[]).includes(pipeline));
 }
 
-/** Pipeline suportado pelo runtime local para o tipo de modelo (imagem/vídeo/áudio/texto/visão). */
-export function isPipelineSupported(pipeline: string | null | undefined, kind?: 'image' | 'video' | 'audio' | 'text' | 'vision'): boolean {
+export function isSpeechPipelineSupported(pipeline: string | null | undefined): boolean {
+  return Boolean(pipeline && (SPEECH_LOCAL_PIPELINES as readonly string[]).includes(pipeline));
+}
+
+/** Pipeline suportado pelo runtime local para o tipo de modelo (imagem/vídeo/áudio/texto/visão/fala). */
+export function isPipelineSupported(
+  pipeline: string | null | undefined,
+  kind?: 'image' | 'video' | 'audio' | 'text' | 'vision' | 'speech',
+): boolean {
   if (kind === 'image') return isImagePipelineSupported(pipeline);
   if (kind === 'video') return isVideoPipelineSupported(pipeline);
   if (kind === 'audio') return isAudioPipelineSupported(pipeline);
   if (kind === 'text') return isTextPipelineSupported(pipeline);
   if (kind === 'vision') return isVisionPipelineSupported(pipeline);
+  if (kind === 'speech') return isSpeechPipelineSupported(pipeline);
   return Boolean(pipeline && (SUPPORTED_LOCAL_PIPELINES as readonly string[]).includes(pipeline));
 }
 
@@ -529,7 +540,9 @@ export function unavailableMessage(model: ModelSpec, reason: UnavailableReason |
               ? TEXT_LOCAL_PIPELINES
               : model.kind === 'vision'
                 ? VISION_LOCAL_PIPELINES
-                : IMAGE_LOCAL_PIPELINES;
+                : model.kind === 'speech'
+                  ? SPEECH_LOCAL_PIPELINES
+                  : IMAGE_LOCAL_PIPELINES;
       return `O runtime local ainda não executa o pipeline "${pipeline}" usado por "${model.name}" (suportados: ${supported.join(', ') || 'nenhum para este tipo'}).`;
     }
     case 'MISSING_WEIGHTS': {

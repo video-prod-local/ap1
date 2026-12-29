@@ -43,6 +43,10 @@ export function runtimeVlmScriptAbsolute(): string {
   return path.resolve(API_ROOT, env.RUNTIME_VLM_SCRIPT);
 }
 
+export function runtimeSttScriptAbsolute(): string {
+  return path.resolve(API_ROOT, env.RUNTIME_STT_SCRIPT);
+}
+
 export function runtimeLibsAbsolute(): string {
   return path.resolve(API_ROOT, env.RUNTIME_LIBS_DIR);
 }

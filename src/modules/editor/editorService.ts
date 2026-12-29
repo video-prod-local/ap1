@@ -3,9 +3,11 @@ import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
 import { z } from 'zod';
+import { env } from '../../config/env.ts';
 import { ApiError } from '../../exceptions/ApiError.ts';
 import { assetMediaKind } from '../../enums/asset.ts';
 import { getFfmpegInfo, runFfmpeg } from '../../helpers/ffmpeg.ts';
+import { runLocalStt } from '../../providers/speech/localStt.ts';
 import { absolutePathOf, fileUrl, ingestFile, storageRoot } from '../../providers/storage/local.ts';
 import AssetRepository from '../assets/assetRepository.ts';
 import AssetService from '../assets/assetService.ts';
@@ -75,6 +77,14 @@ const frameSchema = z
   .object({
     clipId: z.string().trim().min(1).max(60),
     timeSec: z.number().min(0).max(600).optional(),
+  })
+  .strict();
+
+const transcribeSchema = z
+  .object({
+    clipId: z.string().trim().min(1).max(60).optional(),
+    language: z.string().trim().min(2).max(8).optional(),
+    save: z.boolean().optional(),
   })
   .strict();
 
@@ -284,6 +294,51 @@ export default class EditorService {
   /** Atualiza o asset exportado do projeto (usado pelo runner do job). */
   static setExportAsset(editorProjectId: string, assetId: string): EditorProjectRecord | null {
     return EditorRepository.update(editorProjectId, { exportAssetId: assetId });
+  }
+
+  /**
+   * Transcreve um clipe de áudio da timeline com o Whisper local (STT) e gera
+   * legendas SRT; por padrão (save !== false) salva em `project.subtitles`.
+   */
+  static async transcribeSubtitles(
+    userId: string,
+    editorProjectId: string,
+    payload: unknown,
+  ): Promise<{ srt: string; text: string; cues: number; language: string; model: string; elapsedSec: number; saved: boolean; clipId: string }> {
+    const project = EditorService.mustGet(userId, editorProjectId);
+    const input = parseOrThrow(transcribeSchema, payload, 'Dados inválidos para transcrever o áudio.');
+    let clip: EditorClip | undefined;
+    if (input.clipId) {
+      clip = project.clips.find((item) => item.clipId === input.clipId);
+      if (!clip) throw ApiError.notFound('Clipe não encontrado neste projeto do Editor.', 'NOT_FOUND');
+    } else {
+      clip = [...project.clips].filter((item) => item.kind === 'audio' && item.assetId).sort((a, b) => a.startSec - b.startSec)[0];
+    }
+    if (!clip || clip.kind !== 'audio' || !clip.assetId) {
+      throw ApiError.badRequest(
+        'Adicione um clipe de áudio na trilha de áudio (ou selecione um clipe de áudio) para transcrever e gerar as legendas.',
+        'VALIDATION_ERROR',
+      );
+    }
+    const asset = AssetRepository.getOneForUser(userId, clip.assetId);
+    if (!asset) throw ApiError.notFound('O arquivo de áudio deste clipe não está mais disponível na biblioteca.', 'NOT_FOUND');
+    const absolute = absolutePathOf(asset.filename);
+    if (!existsSync(absolute)) throw ApiError.notFound('O arquivo de áudio não foi encontrado no storage.', 'NOT_FOUND');
+    const language = (input.language ?? 'pt').toLowerCase();
+    const result = await runLocalStt({ audioPath: absolute, language });
+    const srt = result.srt.slice(0, 20_000);
+    const save = input.save !== false;
+    if (save) EditorRepository.update(project.editorProjectId, { subtitles: srt });
+    return {
+      srt,
+      text: result.text,
+      cues: result.cues,
+      language,
+      model: typeof result.meta['model'] === 'string' ? (result.meta['model'] as string) : env.STT_MODEL,
+      elapsedSec: typeof result.meta['totalSec'] === 'number' ? (result.meta['totalSec'] as number) : 0,
+      saved: save,
+      clipId: clip.clipId,
+    };
   }
 
   /**

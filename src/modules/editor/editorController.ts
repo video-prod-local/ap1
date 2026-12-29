@@ -31,4 +31,8 @@ export default class EditorController {
   static async frame(req: Request, res: Response) {
     return sendSuccess(res, await EditorService.frame(LOCAL_USER_ID, String(req.params['editorProjectId'] ?? ''), req.body), 201);
   }
+
+  static async transcribeSubtitles(req: Request, res: Response) {
+    return sendSuccess(res, await EditorService.transcribeSubtitles(LOCAL_USER_ID, String(req.params['editorProjectId'] ?? ''), req.body));
+  }
 }
