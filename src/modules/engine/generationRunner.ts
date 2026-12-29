@@ -80,7 +80,8 @@ export async function runGenerationJob(job: JobRecord): Promise<void> {
   };
 
   try {
-    const provider = getEngineProvider();
+    // O provider efetivo vem da rota escolhida no plano do take (mock | local).
+    const provider = getEngineProvider(gen.provider);
     const plan = planGeneration({
       kind: gen.kind,
       modelId: gen.modelId,

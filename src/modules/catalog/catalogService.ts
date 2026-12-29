@@ -40,8 +40,8 @@ function etaHintFor(model: ModelSpec): number | null {
 
 function toView(model: ModelSpec): CatalogModelView {
   const availability = getModelAvailability(model);
-  const provider = activeProvider();
-  const isMock = provider === 'mock' && model.routes.some((route) => route.provider === 'mock');
+  // "Simulado" = modelo sem pipeline real (só rota mock) — aparece assim tanto no modo mock quanto como fallback no modo local.
+  const isMock = !model.routes.some((route) => route.provider === 'local') && model.routes.some((route) => route.provider === 'mock');
   return {
     ...model,
     available: availability.available,
@@ -60,6 +60,8 @@ export default class CatalogService {
       .map(toView)
       .sort((a, b) => {
         if (a.available !== b.available) return a.available ? -1 : 1;
+        // No modo local, modelos reais (não simulados) vêm antes dos "Simulado".
+        if (a.isMock !== b.isMock) return a.isMock ? 1 : -1;
         if (a.recommended !== b.recommended) return a.recommended ? -1 : 1;
         return a.name.localeCompare(b.name, 'pt-BR');
       });

@@ -35,8 +35,8 @@ export default class EngineService {
         note: isMock
           ? 'Modo simulado: os arquivos gerados são de teste e não devem ser entregues.'
           : installedModels.length === 0
-            ? 'Modo local: instale um modelo no Hub (aba abaixo) para gerar de verdade.'
-            : 'Modo local: a geração roda no seu computador pelo runtime próprio; internet só para baixar modelos.',
+            ? 'Modo local: instale um modelo no Hub (aba abaixo) para gerar de verdade. Modelos marcados “Simulado” continuam disponíveis como rascunho.'
+            : 'Modo local: a geração real roda no seu computador pelo runtime próprio (os modelos “Simulado” seguem como rascunho/teste).',
       },
       runtime: {
         engineMode: env.ENGINE_MODE,

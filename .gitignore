@@ -2,7 +2,7 @@ node_modules/
 dist/
 .env
 storage/
-models/
+/models/
 runtime/pylibs/
 runtime/__pycache__/
 *.pyc

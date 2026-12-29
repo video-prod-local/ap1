@@ -248,9 +248,18 @@ test('Hub: lista, instala (download real via HTTP), valida hash, impede duplicad
   const localEntry = (modelsLocal.body.data ?? []).find((item) => item.id === 'hub-test-image');
   assert.equal(localEntry?.available, true);
   assert.equal(localEntry?.isMock, false);
+  // Em modo local os modelos só-mock continuam como rascunho "Simulado" (fallback), com isMock=true.
   const mockEntry = (modelsLocal.body.data ?? []).find((item) => item.id === 'mock-image');
-  assert.equal(mockEntry?.available, false);
-  assert.equal(mockEntry?.unavailableReason, 'PROVIDER_MISMATCH');
+  assert.equal(mockEntry?.available, true);
+  assert.equal(mockEntry?.isMock, true);
+  const fallbackPlan = await postJson<any>(srv.baseUrl, '/api/v1/catalog/plan', {
+    kind: 'image',
+    modelId: 'mock-image',
+    params: {},
+    media: [],
+  });
+  assert.equal(fallbackPlan.status, 200, JSON.stringify(fallbackPlan.body));
+  assert.equal(fallbackPlan.body.data.provider, 'mock');
 
   const plan = await postJson<any>(srv.baseUrl, '/api/v1/catalog/plan', {
     kind: 'image',

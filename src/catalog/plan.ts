@@ -90,15 +90,32 @@ export function isModelInstalled(model: ModelSpec): boolean {
   }
 }
 
-/** Disponibilidade do modelo no provider ativo (mock: rota mock; local: pesos instalados). */
+/**
+ * Disponibilidade do modelo no provider ativo:
+ *  - mock: precisa de rota mock;
+ *  - local: rota local exige pesos instalados; modelo só-mock continua
+ *    disponível como "Simulado" (fallback de rascunho enquanto o catálogo real cresce).
+ */
 export function getModelAvailability(model: ModelSpec, provider: 'mock' | 'local' = activeProvider()): ModelAvailability {
   if (model.status === 'disabled') return { available: false, unavailableReason: 'DISABLED' };
   const routes = model.routes.filter((route) => route.provider === provider);
-  if (routes.length === 0) return { available: false, unavailableReason: 'PROVIDER_MISMATCH' };
+  if (routes.length === 0) {
+    const hasMockFallback = provider === 'local' && model.routes.some((route) => route.provider === 'mock');
+    if (!hasMockFallback) return { available: false, unavailableReason: 'PROVIDER_MISMATCH' };
+    return { available: true, unavailableReason: null };
+  }
   if (provider === 'local' && !isModelInstalled(model)) {
     return { available: false, unavailableReason: 'MISSING_WEIGHTS' };
   }
   return { available: true, unavailableReason: null };
+}
+
+/** Rotas candidatas: as do provider ativo; em modo local, cai para mock se o modelo não tiver rota local. */
+export function candidateRoutes(model: ModelSpec, provider: 'mock' | 'local' = activeProvider()): RouteSpec[] {
+  const primary = model.routes.filter((route) => route.provider === provider);
+  if (primary.length > 0) return primary;
+  if (provider === 'local') return model.routes.filter((route) => route.provider === 'mock');
+  return [];
 }
 
 /** Tamanho total aproximado (bytes) dos arquivos declarados no `install` do modelo. */
@@ -393,7 +410,7 @@ export function planGeneration(input: PlanInput): PlanResult {
     });
   }
 
-  const providerRoutes = model.routes.filter((route) => route.provider === provider);
+  const providerRoutes = candidateRoutes(model, provider);
   const roles = input.media.map((item) => item.role);
   const { mode, missingMedia } = resolveMode(model, input.mode, roles);
 
@@ -416,7 +433,7 @@ export function planGeneration(input: PlanInput): PlanResult {
 
   return {
     model,
-    provider,
+    provider: route.provider, // provider efetivo da rota (em modo local pode ser o fallback mock)
     route,
     mode,
     params,

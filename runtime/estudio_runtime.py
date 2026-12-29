@@ -21,6 +21,12 @@ import sys
 import time
 import traceback
 
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.reconfigure(encoding="utf-8")
+except Exception:  # noqa: BLE001
+    pass
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIBS = os.environ.get("ESTUDIO_RUNTIME_LIBS") or os.path.join(HERE, "pylibs")
 if os.path.isdir(LIBS) and LIBS not in sys.path:
@@ -50,7 +56,7 @@ def pick_device(torch):
             import torch_directml  # type: ignore
 
             device = torch_directml.device()
-            name = torch_directml.device_name(0)
+            name = str(torch_directml.device_name(0)).replace("\x00", "").strip()
             return device, "DirectML (%s)" % name
         except Exception as exc:  # noqa: BLE001
             if want == "dml":
@@ -59,7 +65,7 @@ def pick_device(torch):
     return torch.device("cpu"), "CPU"
 
 
-def load_pipe(task, model_dir, dtype, torch):
+def load_pipe(task, model_dir, dtype, torch, variant=None):
     from diffusers import StableDiffusionImg2ImgPipeline, StableDiffusionPipeline
 
     kwargs = dict(
@@ -69,8 +75,28 @@ def load_pipe(task, model_dir, dtype, torch):
         local_files_only=True,
         low_cpu_mem_usage=False,
     )
+    if variant:
+        kwargs["variant"] = variant
     cls = StableDiffusionImg2ImgPipeline if task == "img2img" else StableDiffusionPipeline
     return cls.from_pretrained(model_dir, **kwargs)
+
+
+def load_pipe_with_fallbacks(task, model_dir, precision, torch):
+    """Tenta fp16 (arquivos .fp16.safetensors, variant='fp16'), depois fp16 sem variant e por fim fp32."""
+    dtypes = [torch.float16, torch.float32] if precision == "fp16" else [torch.float32, torch.float16]
+    variants = ["fp16", None]
+    last_error = None
+    for dtype in dtypes:
+        for variant in variants:
+            try:
+                pipe = load_pipe(task, model_dir, dtype, torch, variant=variant)
+                label = "fp16" if dtype == torch.float16 else "fp32"
+                log("Modelo carregado (%s%s)." % (label, ", variant=fp16" if variant else ""))
+                return pipe
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc
+                log("Falha ao carregar (%s/%s): %s" % ("fp16" if dtype == torch.float16 else "fp32", variant or "padrão", str(exc)[:160]))
+    raise last_error if last_error else RuntimeError("Não foi possível carregar o modelo.")
 
 
 def main():
@@ -101,21 +127,21 @@ def main():
     torch_dtype = torch.float16 if precision == "fp16" else torch.float32
     progress(5, "Carregando o modelo na memória…")
     started = time.time()
-    try:
-        pipe = load_pipe(task, model_dir, torch_dtype, torch)
-    except Exception as first_error:  # noqa: BLE001
-        # Alguns dispositivos não aceitam todos os pesos fp16 — tenta fp32 antes de desistir.
-        if precision == "fp16":
-            log("Falha ao carregar em fp16 (%s); tentando fp32…" % str(first_error)[:200])
-            pipe = load_pipe(task, model_dir, torch.float32, torch)
-        else:
-            raise
+    pipe = load_pipe_with_fallbacks(task, model_dir, precision, torch)
 
     try:
         if pipeline in ("sd15", "sd15-lcm", "sd-turbo"):
-            pipe.scheduler = DPMSolverMultistepScheduler.from_config(pipe.scheduler.config, use_karras_sigmas=True)
+            pipe.scheduler = DPMSolverMultistepScheduler.from_config(
+                pipe.scheduler.config,
+                use_karras_sigmas=True,
+                algorithm_type="dpmsolver++",
+                final_sigmas_type="sigma_min",
+            )
     except Exception as exc:  # noqa: BLE001
-        log("Scheduler padrão mantido (%s)" % str(exc)[:160])
+        try:
+            pipe.scheduler = DPMSolverMultistepScheduler.from_config(pipe.scheduler.config)
+        except Exception:  # noqa: BLE001
+            log("Scheduler padrão mantido (%s)" % str(exc)[:160])
 
     pipe = pipe.to(device)
     for method in ("enable_attention_slicing", "enable_vae_slicing"):
