@@ -398,13 +398,42 @@ def load_with_variants(model_dir, dtype, torch):
     raise last_error if last_error else RuntimeError("Não foi possível carregar o modelo.")
 
 
+def _make_studio_lcm_scheduler():
+    """LCMScheduler com correção para o DirectML.
+
+    No DirectML, `LCMScheduler.step` travava a partir do 2º passo ao indexar os
+    tensores CPU (`alphas_cumprod`) com o `timestep` que o pipeline mantinha na
+    GPU (tensor 0-dim DML). A subclasse mantém `self.timesteps` no CPU e converte
+    o `timestep` recebido para int antes de delegar ao scheduler original.
+    """
+    from diffusers import LCMScheduler
+
+    class StudioLcmScheduler(LCMScheduler):
+        def step(self, model_output, timestep, sample, generator=None, return_dict=True):
+            if self.timesteps is not None and self.timesteps.device.type != "cpu":
+                self.timesteps = self.timesteps.to("cpu")
+            if hasattr(timestep, "detach"):
+                timestep = int(timestep.detach().to("cpu").item())
+            else:
+                timestep = int(timestep)
+            return super().step(model_output, timestep, sample, generator=generator, return_dict=return_dict)
+
+    return StudioLcmScheduler
+
+
+_StudioLcmScheduler = None
+
+
 def configure_scheduler(pipe, pipeline):
     """Ajusta o scheduler conforme o pipeline declarado no catálogo."""
+    global _StudioLcmScheduler
+    if _StudioLcmScheduler is None:
+        _StudioLcmScheduler = _make_studio_lcm_scheduler()
     if pipeline == "sd15-lcm":
         from diffusers import LCMScheduler
 
         try:
-            pipe.scheduler = LCMScheduler.from_config(pipe.scheduler.config)
+            pipe.scheduler = _StudioLcmScheduler.from_config(pipe.scheduler.config)
             return "LCMScheduler"
         except Exception as exc:  # noqa: BLE001
             raise PlanError("Não foi possível configurar o scheduler LCM: %s" % str(exc)[:200], memory_related=False)
