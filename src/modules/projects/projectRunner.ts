@@ -1,3 +1,4 @@
+import { copyFileSync } from 'node:fs';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { v4 as uuidv4 } from 'uuid';
@@ -9,6 +10,13 @@ import { composeMockFinalVideo, generateMockSceneClip, mockEvaluateQa, mockStory
 import { RunCancelledError } from '../../providers/engine/types.ts';
 import { runLocalLlm } from '../../providers/llm/localLlm.ts';
 import { buildQaMessages, buildScenesFromDrafts, buildStoryboardMessages, parseQaResult, parseStoryboardDrafts } from '../../providers/llm/structured.ts';
+import {
+  generateRealKeyframe,
+  generateRealMotion,
+  generateRealNarration,
+  muxNarrationIntoVideo,
+  pickProjectModel,
+} from './projectMedia.ts';
 import { ensureProjectContextFile } from '../context/contextStore.ts';
 import AssetRepository from '../assets/assetRepository.ts';
 import JobRepository from '../jobs/jobRepository.ts';
@@ -474,12 +482,58 @@ async function runWorkflow(job: JobRecord, project: ProjectRecord): Promise<void
         if (scenes.length === 0) {
           throw new ApiError(400, 'NO_SCENES', 'Não há cenas para gerar keyframes — adicione cenas ou gere o roteiro.');
         }
+        const realImageModel = pickProjectModel('image', typeof nodeParams['model'] === 'string' ? nodeParams['model'] : null);
+        if (realImageModel) jobLog(job.jobId, 'info', `Keyframes reais com ${realImageModel.name} (ENGINE_MODE=local).`);
         for (let i = 0; i < scenes.length; i++) {
           if (cancelled(job.jobId)) throw new RunCancelledError();
           const scene = scenes[i] as SceneDoc;
           if (scene.keyframeAssetId && !regenerate) continue;
           progress(0.05 + (i / scenes.length) * 0.85, `Gerando keyframe ${i + 1}/${scenes.length}: ${scene.title}`);
           try {
+            if (realImageModel) {
+              const base = 0.05 + (i / scenes.length) * 0.85;
+              const span = 0.85 / Math.max(1, scenes.length);
+              const real = await generateRealKeyframe({
+                jobId: job.jobId,
+                workDir,
+                project,
+                scene,
+                model: realImageModel,
+                nodeParams,
+                onProgress: (update) => progress(base + (update.percent / 100) * span, update.message ?? `Gerando keyframe ${i + 1}/${scenes.length}: ${scene.title}`),
+                shouldCancel: () => cancelled(job.jobId),
+              });
+              const assetId = uuidv4();
+              const relative = projectRelativePath(project.projectId, assetId, real.ext);
+              const { bytes } = await ingestFile(real.absolutePath, relative);
+              const realSeed = typeof real.meta['seed'] === 'number' ? (real.meta['seed'] as number) : scene.seed;
+              createProjectAsset(project, {
+                assetId,
+                kind: 'keyframe',
+                sceneId: scene.sceneId,
+                relativePath: relative,
+                mime: real.mime,
+                bytes,
+                meta: {
+                  mock: false,
+                  provider: 'local',
+                  modelId: real.modelId,
+                  mode: 'keyframe',
+                  prompt: scene.prompt,
+                  negativePrompt: scene.negativePrompt,
+                  ...(real.width !== undefined ? { width: real.width } : {}),
+                  ...(real.height !== undefined ? { height: real.height } : {}),
+                  ...(realSeed !== null && realSeed !== undefined ? { seed: realSeed } : {}),
+                  params: { steps: real.params['steps'] ?? null, real: true },
+                },
+              });
+              scene.keyframeAssetId = assetId;
+              clearSceneRender(scene);
+              scene.status = 'keyframe_ready';
+              clearProjectFinal(project);
+              persist(project);
+              continue;
+            }
             const svgPath = path.join(workDir, `keyframe-${scene.sceneId}.svg`);
             const size = await writeKeyframeSvg(project, scene, scene.order, scenes.length, svgPath);
             const assetId = uuidv4();
@@ -509,6 +563,7 @@ async function runWorkflow(job: JobRecord, project: ProjectRecord): Promise<void
             clearProjectFinal(project);
             persist(project);
           } catch (error) {
+            if (isCancelError(error)) throw new RunCancelledError();
             markSceneFailed(project, scene, error);
             throw error;
           }
@@ -529,6 +584,8 @@ async function runWorkflow(job: JobRecord, project: ProjectRecord): Promise<void
         const regenerate = force || nodeParams['regenerate'] === true;
         const scenes = sortedScenes(project.scenes);
         if (scenes.length === 0) throw new ApiError(400, 'NO_SCENES', 'Não há cenas para gerar movimento.');
+        const realVideoModel = pickProjectModel('video', typeof nodeParams['model'] === 'string' ? nodeParams['model'] : null);
+        if (realVideoModel) jobLog(job.jobId, 'info', `Movimento real com ${realVideoModel.name} (ENGINE_MODE=local).`);
         for (let i = 0; i < scenes.length; i++) {
           if (cancelled(job.jobId)) throw new RunCancelledError();
           const scene = scenes[i] as SceneDoc;
@@ -538,6 +595,54 @@ async function runWorkflow(job: JobRecord, project: ProjectRecord): Promise<void
           }
           progress(0.05 + (i / scenes.length) * 0.85, `Gerando movimento ${i + 1}/${scenes.length}: ${scene.title}`);
           try {
+            if (realVideoModel) {
+              const base = 0.05 + (i / scenes.length) * 0.85;
+              const span = 0.85 / Math.max(1, scenes.length);
+              const real = await generateRealMotion({
+                jobId: job.jobId,
+                workDir,
+                project,
+                scene,
+                model: realVideoModel,
+                nodeParams,
+                onProgress: (update) => progress(base + (update.percent / 100) * span, update.message ?? `Gerando movimento ${i + 1}/${scenes.length}: ${scene.title}`),
+                shouldCancel: () => cancelled(job.jobId),
+              });
+              const assetId = uuidv4();
+              const relative = projectRelativePath(project.projectId, assetId, real.ext);
+              const { bytes } = await ingestFile(real.absolutePath, relative);
+              const realSeed = typeof real.meta['seed'] === 'number' ? (real.meta['seed'] as number) : scene.seed;
+              createProjectAsset(project, {
+                assetId,
+                kind: 'motion',
+                sceneId: scene.sceneId,
+                relativePath: relative,
+                mime: real.mime,
+                bytes,
+                meta: {
+                  mock: false,
+                  provider: 'local',
+                  modelId: real.modelId,
+                  mode: 'motion',
+                  prompt: scene.prompt,
+                  ...(real.width !== undefined ? { width: real.width } : {}),
+                  ...(real.height !== undefined ? { height: real.height } : {}),
+                  ...(real.durationSec !== undefined ? { durationSec: real.durationSec } : {}),
+                  ...(real.fps !== undefined ? { fps: real.fps } : {}),
+                  ...(realSeed !== null && realSeed !== undefined ? { seed: realSeed } : {}),
+                  params: { sceneId: scene.sceneId, steps: real.params['steps'] ?? null, real: true },
+                },
+              });
+              scene.motionAssetId = assetId;
+              scene.redrawAssetId = null;
+              scene.clipAssetId = null;
+              scene.qa = idleQa();
+              scene.error = null;
+              scene.status = 'motion_ready';
+              clearProjectFinal(project);
+              persist(project);
+              continue;
+            }
             const outPath = path.join(workDir, `motion-${scene.sceneId}.mp4`);
             const result = await generateMockSceneClip({
               outputPath: outPath,
@@ -616,10 +721,10 @@ async function runWorkflow(job: JobRecord, project: ProjectRecord): Promise<void
               bytes,
               meta: {
                 ...source.meta,
-                mock: true,
-                provider: 'mock',
+                mock: source.meta.mock === true,
+                provider: typeof source.meta.provider === 'string' ? source.meta.provider : 'mock',
                 mode: 'redraw',
-                modelId: typeof nodeParams['model'] === 'string' ? nodeParams['model'] : undefined,
+                modelId: typeof nodeParams['model'] === 'string' && source.meta.mock !== false ? nodeParams['model'] : source.meta.modelId,
                 params: { ...(source.meta.params ?? {}), denoise: nodeParams['denoise'] ?? null, fromAssetId: scene.motionAssetId },
               },
             });
@@ -702,8 +807,8 @@ async function runWorkflow(job: JobRecord, project: ProjectRecord): Promise<void
               bytes,
               meta: {
                 ...source.meta,
-                mock: true,
-                provider: 'mock',
+                mock: source.meta.mock === true,
+                provider: typeof source.meta.provider === 'string' ? source.meta.provider : 'mock',
                 mode: 'post',
                 prompt: scene.prompt,
                 onScreenText: scene.onScreenText,
@@ -761,6 +866,74 @@ async function runWorkflow(job: JobRecord, project: ProjectRecord): Promise<void
           if (isCancelError(error)) throw new RunCancelledError();
           throw error;
         }
+
+        // Narração TTS local (Piper/Kokoro) por cena + mux AAC no vídeo final.
+        let narrated = false;
+        let narrationModelId: string | null = null;
+        const ttsModel =
+          nodeParams['tts'] === false ? null : pickProjectModel('audio', typeof nodeParams['ttsModel'] === 'string' ? nodeParams['ttsModel'] : null);
+        if (ttsModel) {
+          narrationModelId = ttsModel.id;
+          const narrationScenes = scenes.filter((item) => item.narration.trim() !== '');
+          const narrationPaths: string[] = [];
+          for (let i = 0; i < narrationScenes.length; i++) {
+            if (cancelled(job.jobId)) throw new RunCancelledError();
+            const scene = narrationScenes[i] as SceneDoc;
+            progress(0.3 + (i / Math.max(1, narrationScenes.length)) * 0.5, `Gerando narração ${i + 1}/${narrationScenes.length}: ${scene.title}…`);
+            try {
+              const narration = await generateRealNarration({
+                jobId: job.jobId,
+                workDir,
+                project,
+                scene,
+                model: ttsModel,
+                text: scene.narration,
+                onProgress: (update) =>
+                  progress(
+                    0.3 + ((i + update.percent / 100) / Math.max(1, narrationScenes.length)) * 0.5,
+                    update.message ?? `Gerando narração ${i + 1}/${narrationScenes.length}: ${scene.title}…`,
+                  ),
+                shouldCancel: () => cancelled(job.jobId),
+              });
+              narrationPaths.push(narration.absolutePath);
+            } catch (error) {
+              if (isCancelError(error)) throw new RunCancelledError();
+              jobLog(
+                job.jobId,
+                'warn',
+                `Narração da cena ${scene.order + 1} não foi gerada (${error instanceof Error ? error.message : 'erro'}) — o vídeo final segue sem ela.`,
+              );
+            }
+          }
+          if (narrationPaths.length > 0) {
+            progress(0.85, 'Mixando a narração no vídeo final…');
+            try {
+              const narratedPath = path.join(workDir, 'final-narrated.mp4');
+              narrated = await muxNarrationIntoVideo({
+                videoPath: outPath,
+                narrationPaths,
+                tmpDir: workDir,
+                outputPath: narratedPath,
+                shouldCancel: () => cancelled(job.jobId),
+              });
+              if (narrated) {
+                copyFileSync(narratedPath, outPath);
+                jobLog(job.jobId, 'info', `Narração TTS adicionada ao vídeo final (${narrationPaths.length} cena(s), modelo ${ttsModel.id}).`);
+              } else {
+                jobLog(job.jobId, 'warn', 'Não foi possível mixar a narração no vídeo final — o vídeo segue sem áudio.');
+              }
+            } catch (error) {
+              if (isCancelError(error)) throw new RunCancelledError();
+              narrated = false;
+              jobLog(job.jobId, 'warn', `Falha ao mixar a narração (${error instanceof Error ? error.message : 'erro'}) — vídeo final sem áudio.`);
+            }
+          }
+        }
+        const anyRealClip = scenes.some((item) => {
+          const clipAsset = item.clipAssetId ? AssetRepository.getOneById(item.clipAssetId) : null;
+          return clipAsset?.meta.mock === false;
+        });
+
         const assetId = uuidv4();
         const relative = projectRelativePath(project.projectId, assetId, 'mp4');
         const { bytes } = await ingestFile(outPath, relative);
@@ -773,13 +946,21 @@ async function runWorkflow(job: JobRecord, project: ProjectRecord): Promise<void
           mime: 'video/mp4',
           bytes,
           meta: {
+            mock: !anyRealClip,
+            provider: anyRealClip ? 'ffmpeg' : 'mock',
             mode: 'compose',
             prompt: project.name,
             width: dims.width,
             height: dims.height,
             durationSec: totalDuration,
             fps,
-            params: { scenes: scenes.length, clipHash: clipHash.slice(0, 12) },
+            params: {
+              scenes: scenes.length,
+              clipHash: clipHash.slice(0, 12),
+              narration: narrated,
+              narrationModel: narrated ? narrationModelId : null,
+              real: anyRealClip,
+            },
           },
         });
         project.finalAssetId = assetId;

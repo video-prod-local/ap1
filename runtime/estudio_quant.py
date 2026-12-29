@@ -119,7 +119,10 @@ class QuantLinear(nn.Module):
         else:
             self.register_buffer('qbias', None)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
+        # Aceita chamada posicional (`layer(x)`) e por palavra-chave (`layer(input=x)`),
+        # como o nn.Linear original — o pipeline do AnimateDiff chama `input=`.
+        x = input
         w = dequantize_tensor(
             self.qweight, self.scales, self.bits, self.groups, self.n, self.group_size, self.out_features, x.dtype, x.device
         )
@@ -159,7 +162,8 @@ class QuantConv2d(nn.Module):
         else:
             self.register_buffer('qbias', None)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
+        x = input
         w = dequantize_tensor(
             self.qweight, self.scales, self.bits, self.groups, self.n, self.group_size, self.out_f, x.dtype, x.device
         ).reshape(self.weight_shape)

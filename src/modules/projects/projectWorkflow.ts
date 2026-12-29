@@ -46,7 +46,7 @@ export function defaultWorkflow(): ProjectWorkflow {
     ['video', 'video', 'Movimento base', { model: 'mock-video', fps: 24, regenerate: false }],
     ['redraw', 'redraw', 'Redesenho', { model: 'sd15-lcm', controlnet: 'depth', ipAdapter: true, denoise: 0.55, strength: 0.8, regenerate: false }],
     ['qa', 'qa', 'QA de aderência', { minScore: 0.75, checks: ['keyframe', 'clipe', 'duração', 'proporção', 'prompt', 'texto na tela'] }],
-    ['post', 'post', 'Pós-produção', { upscale: true, tts: false, subtitles: false, fps: 24, format: 'mp4' }],
+    ['post', 'post', 'Pós-produção', { upscale: true, tts: true, subtitles: false, fps: 24, format: 'mp4' }],
     ['compose', 'compose', 'Montagem final', { resolution: 'project', fps: 24, format: 'mp4', burnSubtitles: false }],
     ['gate-final', 'gate', 'Aprovação: Corte final', {}, 'final'],
     ['output', 'output', 'Entrega (MP4)', {}],
