@@ -13,6 +13,7 @@ import PresetRouter from './modules/presets/presetRouter.ts';
 import ReferenceRouter from './modules/references/referenceRouter.ts';
 import EditorRouter from './modules/editor/editorRouter.ts';
 import CharacterRouter from './modules/characters/characterRouter.ts';
+import LicenseRouter from './modules/license/licenseRouter.ts';
 
 const router = express.Router();
 
@@ -24,6 +25,7 @@ router.use('/presets', PresetRouter); // receitas do Gerador Guiado
 router.use('/references', ReferenceRouter); // referências do Gerador: analisar imagem/vídeo/link com VLM local
 router.use('/editor', EditorRouter); // Editor com timeline multi-faixa (vídeo/texto/áudio) e exportação ffmpeg
 router.use('/characters', CharacterRouter); // biblioteca global de personagens reutilizáveis entre projetos
+router.use('/license', LicenseRouter); // licença offline Ed25519 (status/ativar/remover)
 router.use('/projects', ProjectRouter); // projetos: cofre, cenas, gates por hash, workflow, run
 router.use('/catalog', CatalogRouter); // modelos, detalhe e plan
 router.use('/generations', GenerationRouter); // takes: criar/listar/ver/cancelar/excluir

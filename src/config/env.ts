@@ -93,6 +93,16 @@ const envSchema = z.object({
   LLM_MODE: z.enum(['mock', 'local']).default('mock'),
   LLM_MODEL: z.string().default('qwen2.5-0.5b-instruct'),
   QA_MODE: z.enum(['mock', 'local']).default('mock'),
+
+  // Licença (Fase 4): chave pública Ed25519 (SPKI PEM; aceita \n literal) e
+  // modo de exigência (off = só informativo; warn = avisa; strict = bloqueia
+  // na futura distribuição). Nenhuma chave privada fica no repositório.
+  LICENSE_PUBLIC_KEY: z.string().default(''),
+  LICENSE_ENFORCEMENT: z.enum(['off', 'warn', 'strict']).default('off'),
+
+  // Servir o FRONT compilado (FRONT/dist) pela própria API — usado pelo instalador.
+  SERVE_FRONT: boolEnv(false),
+  FRONT_DIST_DIR: z.string().default('../FRONT/dist'),
 });
 
 export type Env = z.infer<typeof envSchema>;

@@ -1,9 +1,12 @@
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import express from 'express';
 import type { Request, Response } from 'express';
 import compression from 'compression';
 import cors from 'cors';
 import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
+import { env } from './config/env.ts';
 import { isAllowedOrigin } from './config/cors.ts';
 import defaultRouter from './defaultRouter.ts';
 import FileRouter from './modules/assets/fileRouter.ts';
@@ -51,6 +54,26 @@ export function createApp(): express.Express {
     message: { success: false, code: 'RATE_LIMITED', message: 'Muitas requisições. Aguarde alguns segundos.' },
   });
   app.use('/api/v1', apiLimiter, defaultRouter);
+
+  // FRONT compilado (produção local / instalador): com SERVE_FRONT=true a própria
+  // API serve FRONT/dist e cai em index.html para rotas da SPA (exceto /api e /files).
+  if (env.SERVE_FRONT) {
+    const distDir = path.resolve(process.cwd(), env.FRONT_DIST_DIR);
+    const indexHtml = path.join(distDir, 'index.html');
+    const serveStatic = express.static(distDir, { index: 'index.html', fallthrough: true });
+    app.use((req: Request, res: Response, next) => {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+      if (req.path === '/api' || req.path.startsWith('/api/') || req.path === '/files' || req.path.startsWith('/files/')) return next();
+      serveStatic(req, res, next);
+    });
+    app.get(/^(?!\/(?:api|files)(?:\/|$)).*/, (_req: Request, res: Response, next) => {
+      if (!existsSync(indexHtml)) {
+        next();
+        return;
+      }
+      res.sendFile(indexHtml);
+    });
+  }
 
   // 404 em JSON (não vaza stack/HTML do Express)
   app.use((_req: Request, res: Response) => {
